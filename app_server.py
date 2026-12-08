@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import threading
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -14,14 +15,17 @@ from flask import Flask, abort, jsonify, request, send_from_directory
 from werkzeug.exceptions import HTTPException
 
 from benchmark import ENGINES, RESULTS_PATH, ROOT
+from engines.score_export import export_ustx
 from generator import build_custom_variation, build_harmonies, build_song_render, generate_variations
+from melody_templates import load_templates, save_template
 from parser import DEFAULT_CHORDS, DEFAULT_LYRICS, parse_inputs
-from session_render import prepare_session, render_session
+from session_render import append_prepared_variation, prepare_session, render_session
 
 app = Flask(__name__, static_folder=None)
 app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
 render_lock = threading.Lock()
 profile_lock = threading.Lock()
+session_lock = threading.Lock()
 ENGINE_REQUIREMENTS = {
     "piper_tts": (["piper", "pyworld", "onnx"], ["piper/en_US-ryan-medium.onnx", "piper/en_US-ryan-medium.onnx.json"]),
 }
@@ -55,7 +59,7 @@ def index():
 
 @app.get("/<filename>")
 def static_asset(filename: str):
-    if filename not in {"app.js", "styles.css", "results.json"}:
+    if filename not in {"app.js", "templates.js", "styles.css", "results.json"}:
         abort(404)
     return send_from_directory(ROOT, filename, max_age=0)
 
@@ -119,6 +123,46 @@ def generate():
         return jsonify(render_session(parsed, variations, inputs))
     finally:
         render_lock.release()
+
+
+@app.get("/api/melody-templates")
+def melody_templates():
+    return jsonify(templates=load_templates())
+
+
+@app.post("/api/melody-templates")
+def store_melody_template():
+    try:
+        row = save_template(request.get_json())
+    except ValueError as exc:
+        abort(400, str(exc))
+    return jsonify(row), 201
+
+
+@app.post("/api/sessions/<session_id>/apply-template")
+def apply_melody_template(session_id: str):
+    if not re.fullmatch(r"session_[0-9a-f]{32}", session_id):
+        abort(404)
+    path = ROOT / "output" / session_id / "manifest.json"
+    if not path.is_file():
+        abort(404, "Source session not found.")
+    data = request.get_json()
+    if not isinstance(data, dict) or not isinstance(data.get("template_id"), str):
+        abort(400, "Choose a saved melody template.")
+    template = next((row for row in load_templates() if row["id"] == data["template_id"]), None)
+    if template is None:
+        abort(404, "Melody template not found. Reload the library.")
+    with session_lock:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            inputs = manifest["input"]
+            parsed = parse_inputs(inputs["lyrics"], inputs["chords"])
+            variation = generate_variations(parsed, inputs["bpm"], inputs["vocal_octave"], [template])[0]
+        except ValueError as exc:
+            abort(400, str(exc))
+        variation["id"] += "_" + uuid.uuid4().hex
+        row = append_prepared_variation(path.parent, manifest, variation)
+    return jsonify(row)
 
 
 @app.post("/api/sessions/<session_id>/render-custom")
@@ -244,6 +288,27 @@ def render_diffsinger(session_id: str):
         return jsonify(render_session(parsed, [variation], inputs))
     finally:
         render_lock.release()
+
+
+@app.post("/api/sessions/<session_id>/export-openutau")
+def export_openutau(session_id: str):
+    if not re.fullmatch(r"session_[0-9a-f]{32}", session_id):
+        abort(404)
+    path = ROOT / "output" / session_id / "manifest.json"
+    if not path.is_file():
+        abort(404, "Source session not found.")
+    data = request.get_json()
+    if (not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1
+            or data.get("session_id") != session_id):
+        abort(400, "Provide a version 1 score snapshot for this session.")
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        variation, warnings = build_song_render(manifest, data.get("lines"), data.get("line_index"))
+        content = export_ustx(variation["melody"])
+    except ValueError as exc:
+        abort(400, str(exc))
+    scope = "song" if data.get("line_index") is None else f"line_{data['line_index'] + 1}"
+    return jsonify(filename=f"{session_id}_{scope}.ustx", content=content, warnings=warnings)
 
 
 if __name__ == "__main__":

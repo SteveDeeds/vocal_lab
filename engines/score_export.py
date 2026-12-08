@@ -1,6 +1,7 @@
-"""MIDI and MusicXML export, including rests, sixteenths, pickups and bar-crossing ties."""
+"""MIDI, MusicXML and OpenUtau USTX export of edited vocal scores."""
 from __future__ import annotations
 
+import json
 import math
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -27,7 +28,7 @@ def _pitch_xml(midi: int) -> str:
     return f"<pitch><step>{STEP_NAMES[pc]}</step>{alter}<octave>{octave}</octave></pitch>"
 
 
-def _harmony_xml(name: str, offset: int = 0) -> str:
+def _harmony_xml(name: str, offset: float = 0) -> str:
     from parser import parse_chord
 
     chord = parse_chord(name)
@@ -70,7 +71,7 @@ def _pieces(ticks: int) -> list[int]:
 def _musicxml(melody: dict) -> str:
     pickup = _ticks(melody.get("pickup_eighths", 1))
     end = max(_ticks(s["start_eighth"] + s["eighths"]) for s in melody["syllables"])
-    end = max(end, max(_ticks(c["start_eighth"] + c["eighths"]) for c in melody["chords"]))
+    end = max(end, _ticks(max(c["start_eighth"] + c["eighths"] for c in melody["chords"])))
     bounds = [0, pickup] if pickup else [0]
     while bounds[-1] < end:
         bounds.append(bounds[-1] + 16)
@@ -90,7 +91,8 @@ def _musicxml(melody: dict) -> str:
                         f'<per-minute>{melody["tempo_bpm"]}</per-minute></metronome></direction-type>'
                         f'<sound tempo="{melody["tempo_bpm"]}"/></direction>')
         for chord in melody["chords"]:
-            onset = _ticks(chord["start_eighth"])
+            # Harmony offsets allow fractional divisions (e.g. three equal chords in a bar).
+            onset = chord["start_eighth"] * 2
             if start <= onset < stop:
                 body.append(_harmony_xml(chord["name"], onset - start))
         cursor = start
@@ -196,8 +198,56 @@ def export_midi(melody: dict, path: Path) -> Path:
                    [s["midi"]], s["text"].strip("-") + ("" if s["is_word_end"] else "-"))
                   for s in harmony["syllables"]]
         build(harmony["name"], 2, 52, events)
-    chords = [(offset + round(c["start_eighth"] * eighth_ticks), round(c["eighths"] * eighth_ticks),
+    chords = [(offset + round(c["start_eighth"] * eighth_ticks),
+               round((c["start_eighth"] + c["eighths"]) * eighth_ticks) - round(c["start_eighth"] * eighth_ticks),
                c["voicing_midi"], None) for c in melody["chords"]]
     build("Chords", 1, 89, chords)
     mid.save(str(path))
     return path
+
+
+def export_ustx(melody: dict) -> str:
+    pickup = melody.get("pickup_eighths", 1)
+    lead = melody.get("accompaniment", {}).get("lead_in_eighths", 8 - pickup if pickup else 8)
+    offset = _ticks(lead) * 120
+    end = _ticks(max(item["start_eighth"] + item["eighths"]
+                     for item in [*melody["syllables"], *melody["chords"]])) * 120 + offset
+    duration = math.ceil(end / 1920) * 1920
+    tracks: list[dict] = []
+    voice_parts: list[dict] = []
+    project = {
+        "ustx_version": "0.6",
+        "name": melody.get("title", "Melody"),
+        "comment": "Edited vocal score from Phrasing Lab. Select a singer for each track in OpenUtau.",
+        "key": (melody.get("tonality", {}).get("fifths", 0) * 7) % 12,
+        "time_signatures": [{"bar_position": 0, "beat_per_bar": 4, "beat_unit": 4}],
+        "tempos": [{"position": 0, "bpm": melody["tempo_bpm"]}],
+        "tracks": tracks,
+        "voice_parts": voice_parts,
+        "wave_parts": [],
+    }
+    for index, part in enumerate([{"name": "Melody", **melody}, *melody.get("harmonies", [])]):
+        tracks.append({
+            "track_name": part["name"], "singer": "",
+            "phonemizer": "OpenUtau.Core.DiffSinger.DiffSingerEnglishPhonemizer",
+        })
+        notes = []
+        for syl in part["syllables"]:
+            lyric = syl["text"].strip("-")
+            phones = " ".join(phone.lower() for phone in syl.get("arpabet", []))
+            if phones:
+                lyric += f"[{phones}]"
+            notes.append({
+                "position": offset + _ticks(syl["start_eighth"]) * 120,
+                "duration": _ticks(syl["eighths"]) * 120, "tone": syl["midi"], "lyric": lyric,
+                "pitch": {"data": [{"x": -40, "y": 0, "shape": "io"}, {"x": 40, "y": 0, "shape": "io"}],
+                          "snap_first": False},
+                "vibrato": {"length": 0, "period": 175, "depth": 25, "in": 10, "out": 10,
+                            "shift": 0, "drift": 0, "vol_link": 0},
+            })
+        voice_parts.append({
+            "name": part["name"], "track_no": index, "position": 0,
+            "duration": duration, "notes": notes, "curves": [],
+        })
+    # JSON values are YAML 1.2; unquoted top-level keys let OpenUtau detect USTX.
+    return "\n".join(f"{key}: {json.dumps(value, ensure_ascii=False)}" for key, value in project.items()) + "\n"

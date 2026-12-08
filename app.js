@@ -273,7 +273,7 @@ function showPage(page) {
   stopPreview();
   pausePlayers();
   if (page === "ideas" && !currentSession) page = "inputs";
-  for (const name of ["inputs", "ideas", "render"]) {
+  for (const name of ["inputs", "ideas", "templates", "render"]) {
     const active = page === name;
     document.getElementById(`${name}-page`).hidden = !active;
     const tab = document.getElementById(`${name}-tab`);
@@ -282,10 +282,12 @@ function showPage(page) {
     else tab.removeAttribute("aria-current");
   }
   if (page === "render") openRenderWorkspace();
+  if (page === "templates") openTemplateWorkspace();
 }
 
 function goToPage(page) {
-  const hash = page === "render" ? currentSession ? `render/${currentSession.id}` : "render" :
+  const hash = page === "templates" ? currentSession ? `templates/${currentSession.id}` : "templates" :
+    page === "render" ? currentSession ? `render/${currentSession.id}` : "render" :
     page === "inputs" || !currentSession ? "inputs" : currentSession.id;
   if (location.hash.slice(1) === hash) showPage(page);
   else location.hash = hash;
@@ -300,9 +302,7 @@ function showSession(manifest) {
   customRender = null;
   document.getElementById("render-engine").value = "piper_tts";
   vocalMessage("");
-  ideaSelect.replaceChildren(
-    ...manifest.variations.map((v) => el("option", { value: v.id }, v.name))
-  );
+  refreshIdeaOptions();
   lineSelect.replaceChildren(...custom.lines.map((line, index) =>
     el("option", { value: index }, `${index + 1}. ${line.lyrics}`)));
   lineSelect.value = "0";
@@ -321,7 +321,7 @@ function showSession(manifest) {
     storageError = `Could not restore line edits: ${error.message}. Your saved data has not been overwritten.`;
   }
   custom = lineDrafts[0];
-  ideaSelect.value = custom.source_id;
+  ideaSelect.value = custom.template?.id || `source:${custom.source_id}`;
   document.getElementById("ideas-tab").disabled = false;
   const notes = document.getElementById("session-notes");
   notes.replaceChildren();
@@ -490,21 +490,47 @@ function saveDraft() {
   }
 }
 
-function generateLine() {
-  const source = currentSession.variations.find((v) => v.id === ideaSelect.value);
-  if (!confirm("Generate this phrasing idea? This will overwrite the notes and remove harmonies on the current line. Other lines and edited syllables will be kept.")) return;
+async function generateLine() {
+  if (!confirm("Fit this melody template? This will overwrite the notes and remove harmonies on the current line. Other lines and edited syllables will be kept.")) return;
   stopPreview();
   pausePlayers();
+  const session = currentSession;
+  const draft = custom;
   const index = Number(lineSelect.value);
-  const texts = custom.syllables.filter((s) => s.line_index === index).map((s) => s.text);
-  custom = customFrom(source);
-  let i = 0;
-  for (const note of custom.syllables) if (note.line_index === index) note.text = texts[i++];
-  lineDrafts[index] = custom;
-  customRender = null;
-  vocalMessage("");
-  selectIdea();
-  saveDraft();
+  const signature = currentLineSignature();
+  const chosen = ideaSelect.value;
+  const button = document.getElementById("generate-line");
+  button.disabled = true;
+  editorMessage("Fitting the melody to this song...");
+  try {
+    let source;
+    if (chosen.startsWith("source:")) source = session.variations.find((v) => v.id === chosen.slice(7));
+    else {
+      source = await jsonRequest(`/api/sessions/${session.id}/apply-template`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ template_id: chosen })
+      });
+      if (currentSession !== session) throw new Error("The song changed while fitting. Select the melody again.");
+      session.variations.push(source);
+    }
+    if (!source) throw new Error("Choose a melody from the library.");
+    if (custom !== draft || Number(lineSelect.value) !== index || signature !== currentLineSignature()) {
+      throw new Error("The line changed while fitting. Your edits were kept; generate again when ready.");
+    }
+    const texts = draft.syllables.filter((s) => s.line_index === index).map((s) => s.text);
+    custom = customFrom(source);
+    let i = 0;
+    for (const note of custom.syllables) if (note.line_index === index) note.text = texts[i++];
+    lineDrafts[index] = custom;
+    customRender = null;
+    vocalMessage("");
+    selectIdea();
+    saveDraft();
+  } catch (error) {
+    editorMessage(`Could not fit melody: ${error.message}`, true);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function selectIdea() {
@@ -519,7 +545,8 @@ function selectIdea() {
   for (const [i, option] of Array.from(lineSelect.options).entries()) {
     option.textContent = `${i + 1}. ${lineLyrics(lineDrafts[i], i)}`;
   }
-  document.getElementById("idea-description").textContent = `Starting phrasing: ${idea.name}. Edit any note below.`;
+  document.getElementById("idea-description").textContent =
+    `Starting melody: ${idea.name}. ${idea.lines[index].fitting || ""} Edit any note below.`;
   const key = idea.tonality || currentSession.tonality;
   document.getElementById("song-key").textContent = key ? `${key.name} / ${key.relative_key}` : "Key unavailable in this older session";
   const [low, high] = pitchRange();
@@ -528,11 +555,12 @@ function selectIdea() {
   document.getElementById("custom-vocal-controls").hidden = false;
   document.getElementById("vocal-status").hidden = !isCustom() || !document.getElementById("vocal-status").textContent;
   document.getElementById("save-custom").disabled = !custom;
+  document.getElementById("save-melody").disabled = !custom;
   updateParts();
   renderRoll();
   renderMedia();
   updateInspector();
-  editorMessage("Editing one line. Choose a phrasing idea and Generate line to replace its notes.");
+  editorMessage("Editing one line. Choose a melody template and Generate line to replace its notes.");
 }
 
 function appendStemMedia(media, row) {
@@ -909,14 +937,16 @@ document.getElementById("note-editor").addEventListener("submit", (event) => {
 });
 
 ideaSelect.addEventListener("change", () => {
-  const idea = currentSession.variations.find((v) => v.id === ideaSelect.value);
+  const idea = melodyTemplates.find((v) => v.id === ideaSelect.value) ||
+    currentSession.variations.find((v) => `source:${v.id}` === ideaSelect.value);
+  if (!idea) return;
   editorMessage(`${idea.name}: ${idea.description} Press Generate line to apply it.`);
 });
 document.getElementById("generate-line").addEventListener("click", generateLine);
 lineSelect.addEventListener("change", () => {
   custom = lineDrafts[Number(lineSelect.value)];
   customRender = null;
-  ideaSelect.value = custom.source_id;
+  ideaSelect.value = custom.template?.id || `source:${custom.source_id}`;
   vocalMessage("");
   selectIdea();
   if (custom.vocal_render_id) restoreCustomRender();
@@ -943,7 +973,7 @@ document.getElementById("load-custom").addEventListener("change", async (event) 
     lineDrafts = imported;
     custom = lineDrafts[Number(lineSelect.value)];
     customRender = null;
-    ideaSelect.value = custom.source_id;
+    ideaSelect.value = custom.template?.id || `source:${custom.source_id}`;
     vocalMessage("");
     selectIdea();
     saveDraft();
@@ -1049,8 +1079,11 @@ function stopPreview() {
   }
   previewNodes = [];
   roll.querySelector(".playhead")?.setAttribute("hidden", "");
+  templateRoll.querySelector(".playhead")?.setAttribute("hidden", "");
   document.getElementById("preview").disabled = false;
   document.getElementById("stop-preview").disabled = true;
+  document.getElementById("template-preview").disabled = false;
+  document.getElementById("template-stop").disabled = true;
   if (wasPlaying) editorMessage("Flute + organ preview stopped.");
 }
 
@@ -1129,7 +1162,12 @@ async function restoreRoute() {
   const request = ++navigationRequest;
   const route = location.hash.slice(1);
   const rendering = route === "render" || route.startsWith("render/");
-  const id = rendering ? route.slice(7) : route;
+  const templates = route === "templates" || route.startsWith("templates/");
+  const id = rendering ? route.slice(7) : templates ? route.slice(10) : route;
+  if (route === "templates") {
+    showPage("templates");
+    return;
+  }
   if (route === "render") {
     showPage("render");
     return;
@@ -1151,7 +1189,7 @@ async function restoreRoute() {
       setInputs(manifest.input);
       showSession(manifest);
     }
-    showPage(rendering ? "render" : "ideas");
+    showPage(rendering ? "render" : templates ? "templates" : "ideas");
   } catch (error) {
     generationStatus.classList.add("error");
     generationStatus.textContent = `Could not open session: ${error.message}`;
@@ -1197,6 +1235,7 @@ for (const [from, to] of [["lyrics", "chords"], ["chords", "lyrics"]]) {
 (async () => {
   try {
     const data = await jsonRequest("/api/engines");
+    await loadMelodyTemplates();
     const selector = document.getElementById("render-engine");
     selector.replaceChildren(...data.engines.map((engine) => {
       const option = el("option", { value: engine.key }, engine.name +
@@ -1218,6 +1257,7 @@ for (const [from, to] of [["lyrics", "chords"], ["chords", "lyrics"]]) {
 let dsProfiles = [];
 let dsDefaults = {};
 let dsRendering = false;
+let dsExporting = false;
 let dsPreferenceSession = null;
 let dsLastTake = null;
 let dsLastSignature = null;
@@ -1300,6 +1340,7 @@ function updateDsControls(resetMode = false) {
     speed.value = clamp(Number(speed.value), Number(speed.min), Number(speed.max));
   }
   document.getElementById("ds-render").disabled = dsRendering || !currentSession || !profile?.available;
+  document.getElementById("ds-export").disabled = dsExporting || !currentSession;
   document.getElementById("ds-capabilities").textContent = profile?.available ?
     `${profile.sample_rate / 1000} kHz voice. ${profile.duration ? "Learned phoneme timing" : "Heuristic phoneme timing"}; ` +
     `${profile.pitch ? "natural pitch available" : "score pitch only"}. Unsupported controls are disabled.` :
@@ -1362,6 +1403,7 @@ function showDsTake(take) {
 async function openRenderWorkspace() {
   const request = ++dsOpenRequest;
   const sessionId = currentSession?.id;
+  document.getElementById("ds-export").disabled = dsExporting || !currentSession;
   const summary = document.getElementById("ds-song-summary");
   const scope = document.getElementById("ds-scope");
   const previousScope = scope.value;
@@ -1448,6 +1490,33 @@ document.getElementById("ds-load-form").addEventListener("submit", async (event)
     dsMessage("ds-load-status", `Could not load profile: ${error.message}`, true);
   } finally {
     button.disabled = false;
+  }
+});
+document.getElementById("ds-export").addEventListener("click", async () => {
+  if (!currentSession || dsExporting) return;
+  const sessionId = currentSession.id;
+  const scope = document.getElementById("ds-scope").value;
+  const payload = { ...dsScore(), ...(scope === "song" ? {} : { line_index: Number(scope) }) };
+  dsExporting = true;
+  updateDsControls();
+  dsMessage("ds-export-status", "Exporting the edited vocal score...");
+  try {
+    const data = await jsonRequest(`/api/sessions/${sessionId}/export-openutau`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload)
+    });
+    const url = URL.createObjectURL(new Blob([data.content], { type: "application/octet-stream" }));
+    const link = el("a", { href: url, download: data.filename });
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    dsMessage("ds-export-status", `Downloaded ${data.filename}. Open it in OpenUtau and select a singer for each track.` +
+      (data.warnings.length ? ` ${data.warnings.join(" ")}` : ""));
+  } catch (error) {
+    dsMessage("ds-export-status", `OpenUtau export failed: ${error.message}`, true);
+  } finally {
+    dsExporting = false;
+    updateDsControls();
   }
 });
 document.getElementById("diffsinger-form").addEventListener("submit", async (event) => {

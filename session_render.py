@@ -84,8 +84,12 @@ def _new_session(parsed: dict, request_data: dict, status: str) -> tuple[Path, d
         "status": status, "input": request_data, "warnings": parsed["warnings"],
         "tonality": parsed["tonality"],
         "assumptions": [
-            "Chord tokens are assigned consecutive 4/4 bars; dense lyrics extend held chords.",
-            "Word boundaries guide chord allocation. One major/minor key is inferred from all chord lines; "
+            "Explicit | or - groups are 4/4 bars with equally shared chords; the final chord holds "
+            "through any remaining template bars. Without separators, chords span whole bars. "
+            "Extra chord bars remain melody rests.",
+            "Melody priorities guide omissions (rests); crowded lyrics split longer notes on a sixteenth grid. "
+            "Multi-syllable words repeat a pitch when harmonic constraints permit.",
+            "One major/minor key is inferred from all chord lines; "
             "cadences favor the tonic and the relative key is shown as an alternative.",
             "Pronunciation and lexical stress are heuristic; unknown words are explicitly flagged.",
             ("This is a user-edited melody snapshot; the source session and idea are recorded in input."
@@ -106,6 +110,16 @@ def _variation_row(variation: dict) -> dict:
                syllables=melody["syllables"], chords=melody["chords"],
                tempo_bpm=melody["tempo_bpm"], pickup_eighths=melody["pickup_eighths"])
     row["harmonies"] = melody.get("harmonies", [])
+    if "template" in variation:
+        row["template"] = copy.deepcopy(variation["template"])
+    return row
+
+
+def append_prepared_variation(directory: Path, manifest: dict, variation: dict) -> dict:
+    row = _variation_row(variation)
+    row["status"] = "not_rendered"
+    manifest["variations"].append(row)
+    _write_manifest(directory, manifest)
     return row
 
 

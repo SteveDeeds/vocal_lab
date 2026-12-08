@@ -162,9 +162,10 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10
 .render-fields .hint { margin-top: -3px; }
 .render-quality { margin-top: 24px; border-block: 1px solid var(--line); padding: 16px 0; }
 .render-quality[open] summary { margin-bottom: 16px; }
-#ds-render { width: 100%; margin-top: 8px; }
-#ds-status, #ds-load-status { color: var(--accent); overflow-wrap: anywhere; }
-#ds-status.error, #ds-load-status.error { color: var(--err); }
+.render-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; }
+.render-actions button { flex: 1 1 180px; }
+#ds-status, #ds-load-status, #ds-export-status { color: var(--accent); overflow-wrap: anywhere; }
+#ds-status.error, #ds-load-status.error, #ds-export-status.error { color: var(--err); }
 .profile-loader { display: flex; gap: 12px; align-items: end; flex-wrap: wrap; }
 .profile-loader label { flex: 1 1 240px; }
 .profile-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
@@ -175,6 +176,21 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10
 .render-take .players { align-items: stretch; }
 .render-take .players label { flex: 1 1 220px; }
 .voice-readme { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 340px; overflow: auto; font: 12px/1.65 "Segoe UI", sans-serif; color: var(--muted); }
+.template-settings { display: flex; flex-wrap: wrap; align-items: end; gap: 16px; padding: 0 24px 18px; }
+.template-settings label { display: flex; flex-direction: column; gap: 8px; flex: 1 1 120px; }
+.template-settings label:first-child { flex-basis: 260px; }
+.template-settings .template-description { flex-basis: 100%; }
+.template-help, #template-status { padding: 0 24px; }
+#template-status { color: var(--accent); padding-bottom: 18px; }
+#template-status.error { color: var(--err); }
+#template-bpm { width: 85px; }
+.template-note.priority-3, .template-drag-ghost.priority-3 { --part-color: #e6bc6c; }
+.template-note.priority-2, .template-drag-ghost.priority-2 { --part-color: #c0a8ef; }
+.template-note.priority-1, .template-drag-ghost.priority-1 { --part-color: #91b9ce; }
+.template-note.template-drop-target { opacity: .35; }
+.template-drag-ghost { z-index: 5; pointer-events: none; opacity: .9; box-shadow: 0 0 0 2px #fff1d2; }
+#template-roll .roll-ruler, #template-roll .ruler-corner { height: 32px; }
+#template-roll .beat-grid, #template-roll .playhead { top: 32px; }
 @media (max-width: 1000px) {
   header, main, footer { padding-inline: 20px; }
   header { gap: 20px; flex-wrap: wrap; padding-block: 16px; }

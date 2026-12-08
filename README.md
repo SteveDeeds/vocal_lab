@@ -1,7 +1,7 @@
 # Lyric & Chord Phrasing Lab (CPU, Windows 11)
 
 Prepares editable melody phrasing from English lyrics and chords without rendering.
-Quick line vocals use **Piper**; the third tab renders edited songs with **DiffSinger ONNX**,
+Quick line vocals use **Piper**; **Vocal render** renders edited songs with **DiffSinger ONNX**,
 also locally on CPU. The benchmark renders the Piper reference line in
 [melody_data.json](melody_data.json) and measures model load and render time separately.
 
@@ -9,18 +9,34 @@ also locally on CPU. The benchmark renders the Piper reference line in
 
 ```powershell
 .\setup.ps1                                      # creates .venv, installs dependencies, downloads Piper
+.\setup_diffsinger_female.ps1                     # optional: LEONA beta, 536 MB download
+.\setup_diffsinger_male.ps1                       # optional: A.I.CHI MM 1.1 + vocoder, 411 MB download
 .\start.ps1                                      # open http://127.0.0.1:8766/
 ```
 
+Run either, both, or neither of the optional DiffSinger scripts after base setup.
+LEONA is an English-primary female soprano with normal/power/soft modes; A.I.CHI is a
+masculine multilingual voice with English support. Installed sizes are about **578 MB**
+and **464 MB**, respectively (decimal MB, including vocoders). Allow about 1.2 GB of free
+space while each installer stages its download and extraction; temporary files are removed
+afterwards. Both vocoders have **non-commercial** terms; read all included licences before
+publishing. The scripts download from the original releases, verify SHA-256 checksums,
+and validate the extracted files with the app's voice loader before installing under
+`models/diffsinger/`. Re-runs validate and reuse an existing installation without
+overwriting it. A damaged existing bank is reported, not silently replaced.
+Refresh the app and select the installed voice on **Vocal render**. Setup checks files,
+not synthesis compatibility; no test audio is rendered.
+
 Install 64-bit Python 3.12 (with the `py` launcher) first. If PowerShell blocks the script,
 run `powershell -ExecutionPolicy Bypass -File .\setup.ps1` for that invocation.
+The same invocation works with either optional script's filename.
 Start the app with `.\start.ps1` (or `powershell -ExecutionPolicy Bypass -File .\start.ps1`
 if scripts are blocked). Keep that PowerShell window open; press **Ctrl+C** there to stop
 the server. The script uses the existing virtual environment, works from any current
 directory when invoked by its path, and does not reinstall dependencies.
 Use `.\start.ps1 -Port 8767` to choose another port; an occupied port is rejected.
-Setup is safe to re-run: it reuses `.venv`, skips existing voice files, and checks that
-Piper can load. Only the Ryan medium English voice (about 63 MB, plus its small JSON
+Base setup is safe to re-run: it reuses `.venv`, skips existing voice files, and checks that
+Piper can load. Base setup downloads only the Ryan medium English voice (about 63 MB, plus its small JSON
 configuration) is downloaded to `models/piper/`; no other voice models or GPU runtime
 are needed. Internet access is needed for setup, not for rendering.
 
@@ -35,19 +51,67 @@ and `results.json`. Options: `--repeats 3` (adds warm render median), `--in-proc
 
 ## Interactive phrasing
 
-The app has three pages: **Song inputs**, **Phrasing ideas**, and **Vocal render**. Song inputs has no vocal
+The app has four pages: **Song inputs**, **Phrasing ideas**, **Melody templates**, and **Vocal render**. Song inputs has no vocal
 model selector and does not load a voice or render audio or score files.
 Enter English lyrics and chord progressions in the two text boxes; their line indices
 correspond. Set BPM (40-200) and C3-G4 or C4-G5.
-**Start phrasing** prepares Anchor & Run, Syncopated Push, Delayed Entry,
-Tresillo, and a final-line Pattern Break, then opens the ideas page with one editable
+**Start phrasing** prepares three authored target melodies: **Gentle Arch** (a four-bar rise
+and return), **Offbeat Answer** (an eight-bar call/response with breathing space), and
+**Rising Resolve** (a four-bar minor-key climb and cadence). It then opens the ideas page with one editable
 draft per lyric line. Choose the **Working line** dropdown to switch lines.
 Preparation saves only the session's notes, lyrics, and chord timing, and works without
 an installed vocal model. Piper is used only when **Render vocals** is requested.
-Choose a **Phrasing idea**, then **Generate line** and confirm the overwrite warning
+Choose a **Melody template**, then **Generate line** and confirm the overwrite warning
 to replace only that line's notes. Other lines and edited syllables are kept.
-Selecting a phrasing idea alone does not change the notes or playback.
+Selecting a melody alone does not change the notes or playback. Older sessions keep their
+original ideas and can also use the new template library.
 The engine benchmark and reference tools remain collapsed below the input form.
+
+### Melody templates and lyric fitting
+
+The separate **Melody templates** tab edits the musical idea without lyrics. Choose a built-in
+or saved melody, or **New melody**. Edit its name, reference tonic/mode, and length (1-16 bars).
+Click empty piano-roll space to add a note; select notes to edit pitch, start, duration,
+harmonic rule, and priority. Drag notes or their right edges, or use the arrow keys
+(Shift + Left/Right resizes). Dragging across another note swaps their positions live;
+keep holding and drag back to swap again. Pitch, duration, rule and priority travel with
+each note, and the rest between adjacent swapped notes is preserved. **New note** prepares the inspector for another note;
+**Remove note** leaves a rest. **Play target melody** auditions the original pitches,
+before adaptation to a song. Changing the reference key relabels the template; it does not
+transpose the written notes.
+
+- Priorities are **3 essential**, **2 supporting**, and **1 optional**. With fewer syllables,
+  lower-priority notes are omitted first. Their original time remains a rest: neighboring
+  notes are neither lengthened nor moved.
+- With extra syllables, fitting prefers splitting longer notes, favoring a multi-syllable
+  word within one original note. Splits stay inside that note, on the sixteenth-note grid.
+  Impossible density is reported rather than dropping syllables or changing the phrase length.
+- **Scale** notes must use the song's inferred scale; **Chord** notes must use the chord
+  sounding at their onset, including borrowed/chromatic tones; **Locked** notes keep their
+  target pitch after whole-phrase transposition and octave placement. Locked notes outside
+  the vocal range are reported, not silently changed.
+- Pitch fitting considers the whole phrase's target contour. A multi-syllable word uses
+  repeated attacks at one pitch whenever its notes' harmonic constraints share a pitch.
+  Conflicting constraints take precedence and are reported in the line's fitting summary.
+- Use `|` or `-` to separate explicit 4/4 bars: `C G | Am F` (or `C G - Am F`) puts
+  C and G on beats 1 and 3 of bar 1, then Am and F on beats 1 and 3 of bar 2.
+  Any number of chords in a bar shares its four beats equally. Optional opening/closing
+  separators are accepted; empty bars are rejected. The final chord holds through any
+  remaining melody-template bars, without repeating the progression.
+- Without separators, the existing timing is unchanged: chords occupy whole bars across
+  the phrase. More entered bars (or individual chords without separators) than template
+  bars add trailing resting bars so every chord is retained, without stretching the melody.
+
+**Save melody** persists the template on this computer in `output/melody_templates.json`,
+making it available in **Phrasing ideas** for current and future songs. Editing a built-in
+saves a copy; updating a saved melody never changes existing song snapshots. **Make a copy**
+creates an independent template. Unsaved template changes are marked and leaving/reloading
+the browser warns before discarding them.
+
+On **Phrasing ideas**, **Save melody...** copies the working line's edited melody (not its
+harmonies) into the template editor, preserving pitches, durations, rests, rules, and priorities.
+Name/review it, then **Save melody**. The existing **Save JSON** remains a separate backup
+of all edited lines for that song session.
 
 ### Line editor and playback
 
@@ -121,13 +185,22 @@ The server binds only to loopback; `--port 8766` changes its port.
 
 ### DiffSinger vocal render
 
-The third tab takes a snapshot of the latest edited notes and lyrics from **each line**.
+The **Vocal render** tab takes a snapshot of the latest edited notes and lyrics from **each line**.
 Choose **Whole edited song** (the default) or a single line, a voice profile, and a vocal
 mode. **Render vocal take** saves a separate session with dry/accompanied WAV, MIDI,
 MusicXML, score JSON, and a manifest recording the voice, settings, and edited source lines.
 Your phrasing drafts and previous recordings are not overwritten. Settings and the latest
 take reference are saved in this browser per song and restored on reload. Changed notes,
 scope, voice, or settings label the old recording as out of date.
+
+**Export to OpenUtau**, beside **Render vocal take**, downloads a native `.ustx` project
+for the selected whole-song or single-line scope using the latest edits, without rendering
+audio or requiring a voicebank. It includes melody and separate harmony tracks, tempo,
+4/4 timing, rests, pickups, the MIDI export's count-in alignment, and English ARPABET
+pronunciation hints alongside the lyric syllables. Open the file in OpenUtau, install/select
+a singer for each track, and review its pronunciation with the DiffSinger English phonemizer.
+Chord backing audio and DiffSinger performance settings are not included. Export does not
+change the phrasing drafts, saved takes, or source session; any added pickup gap is reported.
 
 Whole-song assembly keeps line lengths, rests, notes, and bar-aligned chord changes.
 Pickups can precede their line's first bar. If a pickup from a different phrasing idea
@@ -152,8 +225,17 @@ Controls:
 Run setup again (or install the updated requirements) to add PyYAML. There is no PyTorch,
 CUDA, OpenUtau application, or additional inference toolkit dependency.
 
+For the optional installers above, see the official
+[LEONA beta release](https://github.com/lottev1991/LotteV-Voicebank-Update-Repo/releases/tag/v0.0.1b-leona)
+and [A.I.CHI MM 1.1 listing and creator terms](https://utaudb.cc/vb.php?id=140).
+LEONA includes its custom vocoder, duration and pitch models. Credit **LEONA / Lotte V**,
+and read its `readme.txt` and `__license/` files; the bundled vocoder is **CC BY-NC-SA 4.0**,
+even though the voicebank itself has separate permissions.
+The male installer also adds A.I.CHI's required log-E vocoder as described below.
+Neither installer changes other voices, the profile registry, or saved recordings.
+
 Download and extract an **English ARPABET-compatible OpenUtau DiffSinger ONNX voicebank**
-from its creator. On tab 3, **Find more voices (UtauDB)** beside the voice profile selector
+from its creator. On **Vocal render**, **Find more voices (UtauDB)** beside the voice profile selector
 opens the [community DiffSinger directory](https://utaudb.cc/search.php?software=diffsinger&view=list);
 each voice's page has a Downloads section. The loader also links the broader
 [OpenUtau SVS Index](https://openutau.github.io/svs-index/) (search for DiffSinger).
@@ -190,7 +272,7 @@ A profile
 passing file checks is not a guarantee of inference compatibility; graph errors are
 shown and saved without substituting Piper or guide tones.
 
-The installed male pop voice for this workspace is **TIGER DS v110**, by tigermeat.
+For a larger male pop alternative, **TIGER DS v110**, by tigermeat, can be loaded manually.
 The creator links its ZIP in the
 [previous-release downloads](https://drive.google.com/drive/folders/14CZJ8429IYnefayetGCC8bA2TswEXJem)
 on the [official TIGER page](https://tigermeat.xyz/cast/tiger/).
@@ -199,7 +281,6 @@ It includes its acoustic, duration, pitch, and custom vocoder models; no extra
 dependencies or modified voicebank files are needed. Start with **01 Fresh** for pop.
 Other modes are Disco, Electric, Vinyl, Mystic, Glam, and Royal. Predictor speaker
 embeddings are matched by name when available, even when their order differs.
-JoNah and LEONA are no longer installed; existing recordings remain untouched.
 
 **A.I.CHI DIFFSINGER MM VER 1.1** is also supported with its supplied duration, pitch,
 and variance models. Its English dictionary replacements distinguish English consonants

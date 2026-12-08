@@ -14,7 +14,8 @@
     <nav aria-label="Workspace">
       <button id="inputs-tab" class="nav-step active" type="button" aria-current="page"><span>1</span> Song inputs</button>
       <button id="ideas-tab" class="nav-step" type="button" disabled><span>2</span> Phrasing ideas</button>
-      <button id="render-tab" class="nav-step" type="button"><span>3</span> Vocal render</button>
+      <button id="templates-tab" class="nav-step" type="button"><span>3</span> Melody templates</button>
+      <button id="render-tab" class="nav-step" type="button"><span>4</span> Vocal render</button>
     </nav>
     <span class="local-label">LOCAL WORKSPACE</span>
   </header>
@@ -50,9 +51,12 @@ Em Cmaj7 D Em</textarea>
           <button id="generate" class="primary" type="submit" disabled>Start phrasing <span aria-hidden="true">&rarr;</span></button>
         </div>
       </form>
-      <p class="hint">4/4 time. Each chord token starts a bar; long phrases extend chords. Extra chord lines are ignored;
-        missing lines repeat the last progression. Key is inferred from the whole progression; all melodies stay
-        in that scale. English pronunciation/stress and the preferred tonal center are heuristic.
+      <p class="hint">4/4 time. Use | or - for bar breaks: C G | Am F gives two chords per bar, sharing the beats equally.
+        The final chord holds through any remaining template bars. Without bar breaks, each chord starts a bar;
+        long templates extend chords. Extra chord lines are ignored;
+        missing lines repeat the last progression. Templates preserve their rhythm: omitted notes become rests,
+        and longer notes split for extra syllables. Scale/chord rules guide pitches.
+        English pronunciation/stress and the preferred tonal center are heuristic.
         Up to 16 lines / 256 syllables.</p>
       <p id="generation-status" role="status" aria-live="polite">Connecting to the local server...</p>
       </section>
@@ -109,7 +113,7 @@ Em Cmaj7 D Em</textarea>
       <section class="card idea-workspace">
         <div class="idea-toolbar">
           <label for="line-select">Working line<select id="line-select"></select></label>
-          <label for="idea-select">Phrasing idea<select id="idea-select"></select></label>
+          <label for="idea-select">Melody template<select id="idea-select"></select></label>
           <button id="generate-line" class="primary" type="button">Generate line</button>
         </div>
         <p class="hint overwrite-warning">Generate will overwrite notes and remove harmonies on this line. Your other lines and edited syllables are kept.</p>
@@ -143,6 +147,7 @@ Em Cmaj7 D Em</textarea>
           <span id="preview-click-help" class="hint">Tick-tock-tock-tock in 4/4. Preview only; changing this stops playback.</span>
           <span class="hint">Melody + all harmonies with organ chords: this line and the next-bar preview, without count-in.</span>
           <div class="draft-actions">
+            <button id="save-melody" type="button" class="secondary" disabled>Save melody...</button>
             <button id="save-custom" type="button" class="secondary" disabled>Save JSON</button>
             <label class="file-button secondary">Load JSON<input id="load-custom" type="file" accept=".json,application/json"></label>
           </div>
@@ -165,6 +170,59 @@ Em Cmaj7 D Em</textarea>
         <div id="idea-media"></div>
       </section>
       <details class="card session-details"><summary>Session details &amp; musical assumptions</summary><div id="session-notes"></div></details>
+    </section>
+
+    <section id="templates-page" aria-labelledby="templates-heading" hidden>
+      <div class="page-heading ideas-heading">
+        <div><p class="eyebrow">THE MUSICAL IDEA</p><h2 id="templates-heading">Write the melody. Define what matters.</h2>
+          <p class="muted">Reusable target notes, independent of lyrics. Empty space is a rest.</p></div>
+        <button id="templates-back" type="button" class="secondary">Back to phrasing</button>
+      </div>
+      <section class="card idea-workspace">
+        <div class="idea-toolbar">
+          <label for="template-select">Melody library<select id="template-select"></select></label>
+          <button id="template-new" type="button" class="secondary">New melody</button>
+          <button id="template-copy" type="button" class="secondary">Make a copy</button>
+        </div>
+        <form id="template-settings" class="template-settings">
+          <label for="template-name">Name<input id="template-name" maxlength="80" required></label>
+          <label for="template-tonic">Reference tonic<select id="template-tonic"></select></label>
+          <label for="template-mode">Mode<select id="template-mode"><option value="major">Major</option><option value="minor">Minor</option></select></label>
+          <label for="template-bars">Bars<input id="template-bars" type="number" min="1" max="16" step="1" value="4" required></label>
+          <label for="template-description" class="template-description">Description<input id="template-description" maxlength="500"></label>
+          <button id="template-save" type="submit" class="primary">Save melody</button>
+        </form>
+        <p class="hint template-help">Priority 3 = essential, 2 = supporting, 1 = optional. Lower priorities are omitted first,
+          leaving rests without lengthening other notes. Extra syllables split longer notes; a multi-syllable word
+          repeats one pitch whenever its harmonic rules permit. Rules apply at each note's onset.</p>
+        <p class="hint template-help">Scale = song's inferred scale; Chord = current chord (including chromatic tones);
+          Locked = keep the transposed target pitch. Click empty space to add a note. Drag a note across another to
+          swap them; the held note stays under the pointer. Drag notes or their right edges;
+          arrow keys move, Shift + Left/Right resizes. All editing snaps to sixteenths.</p>
+        <div id="template-roll" class="piano-roll" tabindex="0" role="region" aria-label="Target melody piano roll"></div>
+        <div class="editor-bar">
+          <button id="template-preview" type="button" class="primary">Play target melody</button>
+          <button id="template-stop" type="button" class="secondary" disabled>Stop</button>
+          <label for="template-bpm">Preview BPM <input id="template-bpm" type="number" min="40" max="200" value="95"></label>
+          <span id="template-summary" class="hint"></span>
+        </div>
+        <form id="template-note-editor" class="note-editor">
+          <span id="template-note-selection" class="hint">Select a note, or add one.</span>
+          <label for="template-note-pitch">Pitch<select id="template-note-pitch"></select></label>
+          <label for="template-note-start">Start (beats)<input id="template-note-start" type="number" min="0" step="0.25" value="0" required></label>
+          <label for="template-note-length">Length (beats)<input id="template-note-length" type="number" min="0.25" step="0.25" value="1" required></label>
+          <label for="template-note-rule">Harmonic rule<select id="template-note-rule">
+            <option value="scale">Scale</option><option value="chord">Chord</option><option value="locked">Locked</option>
+          </select></label>
+          <label for="template-note-priority">Priority<select id="template-note-priority">
+            <option value="3">3 - Essential</option><option value="2">2 - Supporting</option><option value="1">1 - Optional</option>
+          </select></label>
+          <button id="template-apply-note" type="submit" class="secondary">Add note</button>
+          <button id="template-add-note" type="button" class="secondary">New note</button>
+          <button id="template-remove-note" type="button" class="secondary" disabled>Remove note</button>
+        </form>
+        <p id="template-status" role="status" aria-live="polite"></p>
+      </section>
     </section>
 
     <section id="render-page" aria-labelledby="render-heading" hidden>
@@ -212,7 +270,12 @@ Em Cmaj7 D Em</textarea>
             </details>
             <p id="ds-capabilities" class="hint"></p>
             <p id="ds-notice" class="warnings hint"></p>
-            <button id="ds-render" class="primary" type="submit" disabled>Render vocal take</button>
+            <div class="render-actions">
+              <button id="ds-render" class="primary" type="submit" disabled>Render vocal take</button>
+              <button id="ds-export" class="secondary" type="button" disabled>Export to OpenUtau</button>
+            </div>
+            <p class="hint">Export the selected scope as an editable .ustx vocal score. No voicebank or audio render required.</p>
+            <p id="ds-export-status" role="status" aria-live="polite"></p>
             <p id="ds-status" role="status" aria-live="polite">Loading DiffSinger profiles...</p>
           </form>
           <details class="card" id="ds-voices-panel">
@@ -252,6 +315,7 @@ Em Cmaj7 D Em</textarea>
   </main>
 
   <footer>Made for exploring, not perfect takes. <span>4/4 time &middot; Runs locally &middot; No cloud calls</span></footer>
+  <script src="templates.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

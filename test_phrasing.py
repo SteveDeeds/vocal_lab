@@ -19,8 +19,9 @@ import setup_voicebanks
 
 from app_server import app, render_lock
 from engines.common import ROOT, load_melody
-from engines.score_export import export_midi, export_musicxml
+from engines.score_export import export_midi, export_musicxml, export_ustx
 from generator import build_custom_variation, build_harmonies, build_song_render, generate_variations
+from melody_templates import builtin_templates, load_templates, save_template
 from parser import DEFAULT_CHORDS, DEFAULT_LYRICS, parse_chord, parse_inputs
 from session_render import render_session, render_vocal
 
@@ -58,6 +59,24 @@ class ParserTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unsupported chord"):
             parse_chord("Cgarbage")
 
+    def test_explicit_chord_bars_preserve_groups_and_line_repetition(self):
+        for text in ("F#m7 G/B | Cmaj7 Bb", "F#m7 G/B-Cmaj7 Bb", "| F#m7 G/B | Cmaj7 Bb |"):
+            with self.subTest(chords=text):
+                parsed = parse_inputs("sun moon\nstars light", text)
+                for line in parsed["lines"]:
+                    self.assertEqual([[chord["name"] for chord in bar] for bar in line["chord_bars"]],
+                                     [["F#m7", "G/B"], ["Cmaj7", "Bb"]])
+                    self.assertEqual([chord["name"] for chord in line["chords"]],
+                                     ["F#m7", "G/B", "Cmaj7", "Bb"])
+        self.assertIsNone(parse_inputs("sun", "C G")["lines"][0]["chord_bars"])
+
+    def test_empty_chord_bars_and_excess_chords_are_rejected(self):
+        for text in ("|", "-", "C | | G", "C - - G"):
+            with self.subTest(chords=text), self.assertRaisesRegex(ValueError, "each bar needs"):
+                parse_inputs("sun", text)
+        with self.assertRaisesRegex(ValueError, "between 1 and 16 chords"):
+            parse_inputs("sun", " | ".join(["C"] * 17))
+
     def test_unknown_word_is_explicit(self):
         parsed = parse_inputs("zqxwvv sings", "Am")
         self.assertTrue(any("zqxwvv" in w for w in parsed["warnings"]))
@@ -82,7 +101,7 @@ class MusicalTests(unittest.TestCase):
         cls.parsed = parse_inputs(DEFAULT_LYRICS, DEFAULT_CHORDS)
         cls.variations = generate_variations(cls.parsed)
 
-    def test_five_distinct_timelines_no_lost_syllables_and_ranges(self):
+    def test_three_authored_timelines_no_lost_syllables_and_ranges(self):
         expected = [s["word"] for line in self.parsed["lines"] for s in line["syllables"]]
         fingerprints = set()
         for variation in self.variations:
@@ -93,7 +112,7 @@ class MusicalTests(unittest.TestCase):
                                 for a, b in zip(notes, notes[1:])))
             self.assertTrue(all(float(s["eighths"] * 2).is_integer() for s in notes))
             fingerprints.add(tuple((s["start_eighth"], s["eighths"], s["midi"]) for s in notes))
-        self.assertEqual(len(fingerprints), 5)
+        self.assertEqual(len(fingerprints), 3)
         upper = generate_variations(self.parsed, 120, "alto")
         self.assertTrue(all(60 <= s["midi"] <= 79 for v in upper for s in v["melody"]["syllables"]))
         for low, high in zip(self.variations, upper):
@@ -128,48 +147,134 @@ class MusicalTests(unittest.TestCase):
                 self.assertTrue(all(a["start_eighth"] < b["start_eighth"] for a, b in zip(notes, notes[1:])))
                 self.assertEqual([c["name"] for c in variation["melody"]["chords"]][-1], chords.split()[-1])
 
-    def test_anchor_quarter_and_chord_tones_on_strong_beats(self):
-        anchor = generate_variations(parse_inputs("The veil of darkness", "Em"))[0]["melody"]
-        stressed = next(s for s in anchor["syllables"] if s["stress"])
-        self.assertEqual((stressed["start_eighth"] - anchor["pickup_eighths"]) % 8, 0)
-        self.assertEqual(stressed["eighths"], 2)
-        v = self.variations[0]["melody"]
-        for s in v["syllables"]:
-            if (s["start_eighth"] - v["pickup_eighths"]) % 8 in (0, 4):
-                chord = parse_chord(s["chord"])
-                self.assertIn(s["midi"] % 12, chord["chord_tones"])
+    def test_constraints_and_repeated_pitch_words(self):
+        for variation in self.variations:
+            groups = {}
+            for note in variation["melody"]["syllables"]:
+                allowed = (parse_chord(note["chord"])["chord_tones"] if note["rule"] == "chord"
+                           else self.parsed["tonality"]["scale_tones"])
+                self.assertIn(note["midi"] % 12, allowed)
+                groups.setdefault((note["line_index"], note["word_index"]), []).append(note)
+            for group in groups.values():
+                choices = [set(parse_chord(note["chord"])["chord_tones"]) if note["rule"] == "chord"
+                           else set(self.parsed["tonality"]["scale_tones"]) for note in group]
+                if set.intersection(*choices):
+                    self.assertEqual(len({note["midi"] for note in group}), 1)
 
-    def test_anticipation_crosses_chord_changes(self):
-        v = generate_variations(parse_inputs("sun moon stars light", "C G"))[1]["melody"]
-        changes = [c["start_eighth"] for c in v["chords"][1:]]
-        anticipations = [s for s in v["syllables"] if s["stress"] and
-                         any(s["start_eighth"] == t - 1 and s["start_eighth"] + s["eighths"] > t for t in changes)]
-        self.assertTrue(anticipations)
-        notes = v["syllables"]
-        self.assertTrue(any(b["midi"] - a["midi"] in (3, 5, 7) for a, b in zip(notes, notes[1:]) if b["stress"]))
+    def test_dense_lyrics_split_without_losing_syllables_or_filling_rests(self):
+        parsed = parse_inputs(" ".join(["sun"] * 64), "C")
+        for variation in generate_variations(parsed):
+            notes = variation["melody"]["syllables"]
+            self.assertEqual(len(notes), 64)
+            self.assertTrue(all(note["eighths"] >= .5 for note in notes))
+            self.assertIn("48 extra syllable attacks", variation["lines"][0]["fitting"])
+            for note in notes:
+                target = variation["template"]["notes"][note["template_note_index"]]
+                self.assertGreaterEqual(note["start_eighth"], target["start_eighth"])
+                self.assertLessEqual(note["start_eighth"] + note["eighths"],
+                                     target["start_eighth"] + target["eighths"])
 
-    def test_delayed_entry_and_tresillo_accents(self):
-        variations = generate_variations(parse_inputs("sun moon stars", "C"))
-        delayed = variations[2]["melody"]
-        self.assertIn(delayed["syllables"][0]["start_eighth"], (2, 3))
-        tresillo = variations[3]["melody"]
-        self.assertEqual([s["start_eighth"] for s in tresillo["syllables"]], [0, 3, 6])
-        self.assertEqual([s["midi"] % 12 for s in tresillo["syllables"]], [0, 4, 7])
-        dense = generate_variations(parse_inputs("sun moon stars light blue sky", "C"))[2]["melody"]
-        self.assertTrue(any(s["eighths"] == 0.5 for s in dense["syllables"]))
 
-    def test_pattern_break_stretch_pause_cadence_and_leap(self):
-        v = self.variations[4]["melody"]
-        for i in range(3):
-            phrase = [s for s in v["syllables"] if s["line_index"] == i]
-            self.assertEqual(phrase[-1]["midi"] % 12, 4)
-            self.assertGreater(phrase[-2]["midi"], phrase[-1]["midi"])
-        last = [s for s in v["syllables"] if s["line_index"] == 3]
-        self.assertTrue({3, 4}.issubset({s["eighths"] for s in last}))
-        before_last_words = next(i for i, s in enumerate(last) if s["word"] == "the")
-        a, b = last[before_last_words - 1:before_last_words + 1]
-        self.assertEqual(b["start_eighth"] - (a["start_eighth"] + a["eighths"]), 2)
-        self.assertEqual(last[-1]["midi"] - last[-2]["midi"], 7)
+class TemplateTests(unittest.TestCase):
+    def template(self, notes, length=8, tonic=0):
+        return {"id": "test", "name": "Test melody", "description": "", "tonic_pc": tonic,
+                "mode": "major", "length_eighths": length, "notes": notes}
+
+    def note(self, start, duration=1, pitch=60, priority=2, rule="scale"):
+        return dict(start_eighth=start, eighths=duration, midi=pitch, priority=priority, rule=rule)
+
+    def fit(self, template, lyrics, chords="C", **kwargs):
+        return generate_variations(parse_inputs(lyrics, chords), templates=[template], **kwargs)[0]
+
+    def test_omissions_keep_priorities_and_leave_original_gaps(self):
+        template = self.template([self.note(0, priority=3), self.note(2, priority=1),
+                                  self.note(4, priority=2), self.note(6, priority=3)])
+        variation = self.fit(template, "sun moon")
+        self.assertEqual([(n["start_eighth"], n["eighths"]) for n in variation["melody"]["syllables"]],
+                         [(0, 1), (6, 1)])
+        self.assertEqual(variation["lines"][0]["end_eighth"], 8)
+        self.assertIn("2 lower-priority notes omitted as rests", variation["lines"][0]["fitting"])
+
+    def test_long_note_splitting_keeps_a_multisyllable_word_together(self):
+        template = self.template([self.note(0, 6), self.note(6, 2, pitch=67)])
+        notes = self.fit(template, "together sun")["melody"]["syllables"]
+        self.assertEqual([n["template_note_index"] for n in notes], [0, 0, 0, 1])
+        self.assertEqual([n["eighths"] for n in notes], [2, 2, 2, 2])
+        self.assertEqual(len({n["midi"] for n in notes[:3]}), 1)
+
+    def test_exact_rhythm_contour_transposition_and_register(self):
+        template = self.template([self.note(0, 1, 60), self.note(2, 2, 62), self.note(6, 2, 64)])
+        for chords, register, expected in (("C", "tenor", [60, 62, 64]), ("D", "tenor", [62, 64, 66]),
+                                           ("C", "alto", [72, 74, 76])):
+            notes = self.fit(template, "sun moon stars", chords, vocal_octave=register)["melody"]["syllables"]
+            self.assertEqual([n["midi"] for n in notes], expected)
+            self.assertEqual([(n["start_eighth"], n["eighths"]) for n in notes], [(0, 1), (2, 2), (6, 2)])
+
+    def test_chromatic_chord_and_locked_constraints_are_not_forced_into_scale(self):
+        for rule in ("chord", "locked"):
+            template = self.template([self.note(16, 2, 68, rule=rule)], length=32, tonic=9)
+            variation = self.fit(template, "sun", "Am Dm E Am")
+            note = variation["melody"]["syllables"][0]
+            self.assertEqual(note["midi"], 56)
+            self.assertNotIn(note["midi"] % 12, variation["melody"]["tonality"]["scale_tones"])
+        impossible = self.template([self.note(0, pitch=0, rule="locked"),
+                                    self.note(4, pitch=127, rule="locked")])
+        with self.assertRaisesRegex(ValueError, "Cannot fit locked note"):
+            self.fit(impossible, "sun moon")
+
+    def test_explicit_bars_share_beats_hold_final_chord_and_extend_short_templates(self):
+        for separator in ("|", "-"):
+            for length, end in ((8, 16), (32, 32)):
+                template = self.template([self.note(0, 4), self.note(4, 4)], length=length)
+                parsed = parse_inputs("sun moon\nstars light", f"C G {separator} Am F")
+                variation = generate_variations(parsed, 200, templates=[template])[0]
+                melody = variation["melody"]
+                expected = [("C", 0, 4), ("G", 4, 4), ("Am", 8, 4), ("F", 12, end - 12)]
+                with self.subTest(separator=separator, length=length):
+                    self.assertEqual([(c["name"], c["start_eighth"], c["eighths"])
+                                      for c in melody["chords"]],
+                                     expected + [(name, start + end, duration)
+                                                 for name, start, duration in expected])
+                    self.assertEqual([line["end_eighth"] for line in variation["lines"]], [end, end * 2])
+                    self.assertEqual([n["start_eighth"] for n in melody["syllables"]], [0, 4, end, end + 4])
+                    self.assertEqual([n["duration_s"] for n in melody["syllables"]], [.6] * 4)
+        legacy = self.fit(template, "sun moon", "C G Am F")["melody"]["chords"]
+        self.assertEqual([(c["start_eighth"], c["eighths"]) for c in legacy],
+                         [(0, 8), (8, 8), (16, 8), (24, 8)])
+
+    def test_chord_rules_follow_changes_inside_an_explicit_bar(self):
+        template = self.template([self.note(0, 4, rule="chord"), self.note(4, 4, rule="chord")])
+        notes = self.fit(template, "sun moon", "| C F# |")["melody"]["syllables"]
+        self.assertEqual([note["chord"] for note in notes], ["C", "F#"])
+        for note in notes:
+            self.assertIn(note["midi"] % 12, parse_chord(note["chord"])["chord_tones"])
+
+    def test_impossible_density_and_conflicting_word_rules_are_explicit(self):
+        template = self.template([self.note(0, .5)])
+        with self.assertRaisesRegex(ValueError, "Too many syllables"):
+            self.fit(template, "sun moon")
+        template = self.template([self.note(0, 8, rule="chord"),
+                                  self.note(8, 8, rule="chord")], length=16)
+        variation = self.fit(template, "alone", "C F#")
+        self.assertIn("Harmonic rules require pitch changes", variation["lines"][0]["fitting"])
+        for note in variation["melody"]["syllables"]:
+            self.assertIn(note["midi"] % 12, parse_chord(note["chord"])["chord_tones"])
+
+    def test_saved_library_updates_without_changing_builtins_and_rejects_bad_notes(self):
+        template = self.template([self.note(0, 8)])
+        template.pop("id")
+        with tempfile.TemporaryDirectory() as tmp, patch("melody_templates.SAVED_PATH", Path(tmp) / "library.json"):
+            saved = save_template(template)
+            self.assertEqual(load_templates()[-1], saved)
+            saved["name"] = "Updated melody"
+            self.assertEqual(save_template(saved)["name"], "Updated melody")
+            self.assertEqual(len(load_templates()), len(builtin_templates()) + 1)
+            for change in ({"notes": []}, {"id": "gentle_arch"}, {"length_eighths": 7},
+                           {"notes": [self.note(0, priority=True)]},
+                           {"notes": [self.note(0, 2), self.note(1)]}):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    save_template({**saved, **change})
+            self.assertEqual(load_templates()[-1]["name"], "Updated melody")
 
 
 class CustomMelodyTests(unittest.TestCase):
@@ -212,6 +317,73 @@ class CustomMelodyTests(unittest.TestCase):
 
 
 class ScoreTests(unittest.TestCase):
+    def test_exports_accept_equally_divided_chord_bars_off_the_note_grid(self):
+        for names in (["C", "G", "Am"], ["C", "Dm", "Em", "F", "G", "Am", "G/B"]):
+            melody = generate_variations(parse_inputs("sun moon", " ".join(names) + " |"), 200)[0]["melody"]
+            with self.subTest(chords=names), tempfile.TemporaryDirectory() as tmp:
+                xml = ET.parse(export_musicxml(melody, Path(tmp) / "score.musicxml"))
+                offsets = xml.findall(".//harmony/offset")
+                self.assertEqual(len(offsets), len(names))
+                for index, offset in enumerate(offsets):
+                    self.assertAlmostEqual(float(offset.text), index * 16 / len(names))
+                midi = mido.MidiFile(export_midi(melody, Path(tmp) / "score.mid"))
+                expected = [1920 + round(index * 1920 / len(names)) for index in range(len(names))]
+                starts, stops, tick = {}, {}, 0
+                for message in midi.tracks[-1]:
+                    tick += message.time
+                    if message.type in ("note_on", "note_off"):
+                        events = starts if message.type == "note_on" else stops
+                        events.setdefault(tick, []).append(message.note)
+                self.assertEqual(sorted(starts), expected)
+                self.assertEqual(sorted(stops), expected[1:] + [1920 + 32 * 240])
+                self.assertTrue(export_ustx(melody).startswith('ustx_version: "0.6"\n'))
+
+    def test_openutau_preserves_timing_harmonies_lyrics_and_pronunciation(self):
+        import yaml
+
+        melody = generate_variations(parse_inputs("alone moon", "Em C"), 95)[1]["melody"]
+        melody["title"] = 'yes: "song" # take'
+        for syl, start, length in zip(melody["syllables"], (0, 2.5, 5), (1.5, .5, 5.5)):
+            syl.update(start_eighth=start, eighths=length)
+        melody["syllables"][0].update(text="a-", arpabet=["AH"])
+        melody["syllables"][1]["text"] = "yes"
+        melody["syllables"][1].pop("arpabet")
+        melody["harmonies"] = build_harmonies(melody["syllables"], [
+            {"name": "Harmony above", "pitches": [s["midi"] + 3 for s in melody["syllables"]]},
+        ])
+        for pickup, lead in ((1, 7), (0, 8)):
+            with self.subTest(pickup=pickup):
+                melody["pickup_eighths"] = pickup
+                melody["accompaniment"]["lead_in_eighths"] = lead
+                content = export_ustx(melody)
+                project = yaml.safe_load(content)
+                self.assertTrue(content.startswith('ustx_version: "0.6"\n'))
+                self.assertEqual(project["name"], melody["title"])
+                self.assertEqual(project["tempos"], [{"position": 0, "bpm": 95}])
+                self.assertEqual(project["time_signatures"], [
+                    {"bar_position": 0, "beat_per_bar": 4, "beat_unit": 4}])
+                self.assertEqual([track["track_name"] for track in project["tracks"]],
+                                 ["Melody", "Harmony above"])
+                for index, source in enumerate([melody, *melody["harmonies"]]):
+                    part = project["voice_parts"][index]
+                    self.assertEqual(part["track_no"], index)
+                    self.assertEqual(part["position"], 0)
+                    self.assertEqual([n["position"] for n in part["notes"]],
+                                     [round((lead + s["start_eighth"]) * 240) for s in source["syllables"]])
+                    self.assertEqual([n["duration"] for n in part["notes"]], [360, 120, 1320])
+                    self.assertEqual([n["tone"] for n in part["notes"]], [s["midi"] for s in source["syllables"]])
+                    self.assertEqual(part["notes"][0]["lyric"], "a[ah]")
+                    self.assertEqual(part["notes"][1]["lyric"], "yes")
+                    self.assertGreaterEqual(part["duration"], max(
+                        n["position"] + n["duration"] for n in part["notes"]))
+                    self.assertEqual(part["duration"] % 1920, 0)
+                    self.assertTrue(all(len(n["pitch"]["data"]) >= 2 and n["vibrato"]["length"] == 0
+                                        for n in part["notes"]))
+                self.assertEqual(project["wave_parts"], [])
+        melody["syllables"][0]["eighths"] = .3
+        with self.assertRaisesRegex(ValueError, "sixteenth-note grid"):
+            export_ustx(melody)
+
     def test_exports_preserve_all_lyrics_rests_bars_ties_and_midi_grid(self):
         melody = generate_variations(parse_inputs("sun moon stars", "G/B C"))[1]["melody"]
         melody["syllables"][0].update(start_eighth=0, eighths=9.5)
@@ -258,11 +430,48 @@ class ApiTests(unittest.TestCase):
         self.payload = {"lyrics": DEFAULT_LYRICS, "chords": DEFAULT_CHORDS, "bpm": 95,
                         "engine": "piper_tts", "vocal_octave": "tenor"}
 
+    def test_melody_library_save_reuse_and_immutable_song_snapshots(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / "output", prefix="_test_") as tmp:
+            with (patch("app_server.ROOT", Path(tmp)),
+                  patch("session_render.OUTPUT_DIR", Path(tmp) / "output"),
+                  patch("melody_templates.SAVED_PATH", Path(tmp) / "library.json")):
+                catalog = self.client.get("/api/melody-templates").json["templates"]
+                payload = {key: value for key, value in catalog[0].items() if key != "id"}
+                payload["name"] = "My saved melody"
+                response = self.client.post("/api/melody-templates", json=payload)
+                self.assertEqual(response.status_code, 201)
+                saved = response.json
+                self.assertFalse(saved["builtin"])
+                self.assertEqual(self.client.get("/api/melody-templates").json["templates"][-1], saved)
+                manifest = self.client.post("/api/prepare", json=self.payload).json
+                route = f"/api/sessions/{manifest['id']}/apply-template"
+                response = self.client.post(route, json={"template_id": saved["id"]})
+                self.assertEqual(response.status_code, 200)
+                first = response.json
+                self.assertNotEqual(first["id"], saved["id"])
+                self.assertEqual(first["template"], saved)
+                saved["notes"][0]["priority"] = 1
+                self.assertEqual(self.client.post("/api/melody-templates", json=saved).status_code, 201)
+                second = self.client.post(route, json={"template_id": saved["id"]}).json
+                self.assertNotEqual(first["id"], second["id"])
+                with self.client.get(f"/api/sessions/{manifest['id']}") as response:
+                    restored = response.json
+                self.assertEqual(restored["variations"][:3], manifest["variations"])
+                self.assertEqual(restored["variations"][-2], first)
+                self.assertEqual(restored["variations"][-1]["template"]["notes"][0]["priority"], 1)
+                for bad in ([], {"template_id": []}):
+                    self.assertEqual(self.client.post(route, json=bad).status_code, 400)
+                self.assertEqual(self.client.post(route, json={"template_id": "missing"}).status_code, 404)
+                original = (Path(tmp) / "library.json").read_bytes()
+                self.assertEqual(self.client.post("/api/melody-templates",
+                                                 json={**saved, "notes": []}).status_code, 400)
+                self.assertEqual((Path(tmp) / "library.json").read_bytes(), original)
+
     def test_generate_shape_validation_and_busy_state(self):
         with patch("app_server.render_session", return_value={"status": "ok", "variations": []}) as render:
             response = self.client.post("/api/generate", json=self.payload)
             self.assertEqual(response.status_code, 200)
-            self.assertEqual(len(render.call_args.args[1]), 5)
+            self.assertEqual(len(render.call_args.args[1]), 3)
         for payload in ([], {**self.payload, "bpm": -1}, {**self.payload, "engine": []},
                         *({**self.payload, "engine": key}
                           for key in ("formant", "kokoro_psola", "diffsinger", "nnsvs_midi")),
@@ -291,7 +500,7 @@ class ApiTests(unittest.TestCase):
                 manifest = response.json
                 self.assertEqual(manifest["status"], "ready")
                 self.assertIsNone(manifest["model_load_time_s"])
-                self.assertEqual(len(manifest["variations"]), 5)
+                self.assertEqual(len(manifest["variations"]), 3)
                 expected_count = sum(len(line["syllables"]) for line in
                                      parse_inputs(DEFAULT_LYRICS, DEFAULT_CHORDS)["lines"])
                 for variation in manifest["variations"]:
@@ -317,6 +526,28 @@ class ApiTests(unittest.TestCase):
         for invalid in ([], {**payload, "lyrics": ""}, {**payload, "bpm": -1}):
             self.assertEqual(self.client.post("/api/prepare", json=invalid).status_code, 400)
 
+    def test_explicit_bars_survive_preparation_template_reuse_and_song_assembly(self):
+        payload = {**self.payload, "lyrics": "sun moon", "chords": "C G - Am F", "bpm": 200}
+        with tempfile.TemporaryDirectory(dir=ROOT / "output", prefix="_test_") as tmp:
+            with (patch("app_server.ROOT", Path(tmp)),
+                  patch("session_render.OUTPUT_DIR", Path(tmp) / "output")):
+                response = self.client.post("/api/prepare", json=payload)
+                self.assertEqual(response.status_code, 200, response.json)
+                manifest = response.json
+                with self.client.get(f"/api/sessions/{manifest['id']}") as response:
+                    self.assertEqual(response.json, manifest)
+                response = self.client.post(f"/api/sessions/{manifest['id']}/apply-template",
+                                            json={"template_id": "gentle_arch"})
+                self.assertEqual(response.status_code, 200, response.json)
+                source = response.json
+                self.assertEqual([(c["start_eighth"], c["eighths"]) for c in source["chords"]],
+                                 [(0, 4), (4, 4), (8, 4), (12, 20)])
+                manifest["variations"].append(source)
+                song, _ = build_song_render(manifest, [{"source_id": source["id"],
+                                                       "syllables": source["syllables"]}])
+                self.assertEqual(song["melody"]["chords"], source["chords"])
+                self.assertEqual(song["melody"]["tempo_bpm"], 200)
+
     def test_engine_availability_filters_legacy_results_and_reports_missing_voice(self):
         with tempfile.TemporaryDirectory() as tmp:
             results = Path(tmp) / "results.json"
@@ -339,7 +570,7 @@ class ApiTests(unittest.TestCase):
         vocal = (np.sin(np.arange(44100 * 5) * 2 * np.pi * 220 / 44100).astype(np.float32) * .1,
                  0.6, [], [])
         vocal = (*vocal, [vocal[0]])
-        effects = [RuntimeError("injected first variation failure")] + [vocal] * 4
+        effects = [RuntimeError("injected first variation failure")] + [vocal] * 2
         with tempfile.TemporaryDirectory(dir=ROOT / "output", prefix="_test_") as tmp:
             with (patch("session_render.OUTPUT_DIR", Path(tmp)),
                   patch("engines.engine_phonon_tts.PiperEngine.load"),
@@ -347,7 +578,7 @@ class ApiTests(unittest.TestCase):
                 with self.assertLogs("session_render", level="ERROR"):
                     manifest = render_session(parsed, variations, payload)
             self.assertEqual(manifest["status"], "partial")
-            self.assertEqual([v["status"] for v in manifest["variations"]], ["error"] + ["ok"] * 4)
+            self.assertEqual([v["status"] for v in manifest["variations"]], ["error"] + ["ok"] * 2)
             self.assertIn("musicxml", manifest["variations"][0]["files"])
             path = next(Path(tmp).glob("session_*")) / "manifest.json"
             self.assertEqual(json.loads(path.read_text())["status"], "partial")
@@ -589,6 +820,28 @@ class DiffSingerTests(unittest.TestCase):
     def setUpClass(cls):
         parsed = parse_inputs(DEFAULT_LYRICS, DEFAULT_CHORDS)
         cls.variations = generate_variations(parsed)
+        import copy
+
+        pickup = copy.deepcopy(cls.variations[0])
+        pickup.update(id="legacy_pickup", name="Legacy pickup")
+        pickup.pop("template")
+        melody = pickup["melody"]
+        melody["pickup_eighths"] = 1
+        melody["accompaniment"]["lead_in_eighths"] = 7
+        for chord in melody["chords"]:
+            chord["start_eighth"] += 1
+        melody["chords"][0]["start_eighth"] = 0
+        melody["chords"][0]["eighths"] += 1
+        for note in melody["syllables"]:
+            note["start_eighth"] += 1
+        for line in pickup["lines"]:
+            line["start_eighth"] += 1
+            line["end_eighth"] += 1
+            phrase = [n for n in melody["syllables"] if n["line_index"] == line["index"]]
+            phrase[0]["start_eighth"] = line["start_eighth"] - 1
+            phrase[-1]["eighths"] -= 1
+            phrase[-1]["duration_s"] = phrase[-1]["eighths"] * 30 / 95
+        cls.variations.append(pickup)
         cls.manifest = {
             "input": {"bpm": 95, "vocal_octave": "tenor"}, "tonality": parsed["tonality"],
             "variations": [{**v, **v["melody"]} for v in cls.variations],
@@ -612,7 +865,7 @@ class DiffSingerTests(unittest.TestCase):
                 self.assertFalse(warnings)
 
     def test_mixed_lines_keep_edits_and_make_room_for_pickups(self):
-        drafts = self.drafts([1, 0, 2, 4])
+        drafts = self.drafts([0, 3, 2, 1])
         drafts[2]["syllables"][0]["midi"] = 60
         result, warnings = build_song_render(self.manifest, drafts)
         notes = result["melody"]["syllables"]
@@ -906,7 +1159,7 @@ class DiffSingerTests(unittest.TestCase):
                    "timbre": False, "velocity": True, "velocity_range": [0.5, 2]}
         session_id = "session_" + "b" * 32
         payload = {"version": 1, "session_id": session_id, "profile_id": profile["id"],
-                   "settings": {"steps": 20}, "lines": self.drafts([1, 0, 2, 4])}
+                   "settings": {"steps": 20}, "lines": self.drafts([0, 3, 2, 1])}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / "output" / session_id
@@ -937,6 +1190,56 @@ class DiffSingerTests(unittest.TestCase):
                     finally:
                         render_lock.release()
                     forbidden.assert_not_called()
+
+    def test_openutau_export_uses_edited_scope_without_voice_or_rendering(self):
+        import yaml
+
+        session_id = "session_" + "c" * 32
+        drafts = self.drafts([0, 3, 2, 1])
+        first = drafts[2]["syllables"][0]
+        first["midi"] = 60 if first["midi"] != 60 else 61
+        drafts[2]["harmonies"] = [{
+            "name": "Harmony above", "pitches": [s["midi"] + 3 for s in drafts[2]["syllables"]],
+        }]
+        payload = {"version": 1, "session_id": session_id, "lines": drafts}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "output" / session_id
+            source.mkdir(parents=True)
+            path = source / "manifest.json"
+            original = json.dumps(self.manifest)
+            path.write_text(original, encoding="utf-8")
+            with (patch("app_server.ROOT", root), patch("app_server.render_session") as render,
+                  patch("engines.engine_diffsinger.resolve_profile") as voice, render_lock):
+                client = app.test_client()
+                route = f"/api/sessions/{session_id}/export-openutau"
+                for scope in (None, 2):
+                    response = client.post(route, json={**payload, "line_index": scope})
+                    self.assertEqual(response.status_code, 200, response.json)
+                    data = response.json
+                    suffix = "song" if scope is None else "line_3"
+                    self.assertEqual(data["filename"], f"{session_id}_{suffix}.ustx")
+                    project = yaml.safe_load(data["content"])
+                    notes = project["voice_parts"][0]["notes"]
+                    self.assertEqual(len(notes), 45 if scope is None else len(drafts[2]["syllables"]))
+                    self.assertEqual(len(project["voice_parts"]), 2)
+                    if scope is None:
+                        self.assertTrue(any("Added a bar" in warning for warning in data["warnings"]))
+                    else:
+                        self.assertEqual(notes[0]["tone"], first["midi"])
+                voice.assert_not_called()
+                render.assert_not_called()
+                self.assertEqual(path.read_text(encoding="utf-8"), original)
+                self.assertEqual([p.name for p in source.iterdir()], ["manifest.json"])
+                for invalid in ([], {**payload, "version": True}, {**payload, "session_id": "wrong"},
+                                {**payload, "lines": []}, {**payload, "line_index": True},
+                                {**payload, "line_index": 99}):
+                    response = client.post(route, json=invalid)
+                    self.assertEqual(response.status_code, 400, response.json)
+                    self.assertTrue(response.json["error"])
+                self.assertEqual(client.post("/api/sessions/invalid/export-openutau", json=payload).status_code, 404)
+                missing = "session_" + "d" * 32
+                self.assertEqual(client.post(f"/api/sessions/{missing}/export-openutau", json=payload).status_code, 404)
 
 
 class PiperSetupTests(unittest.TestCase):
@@ -984,7 +1287,7 @@ class LiveApiTests(unittest.TestCase):
             manifest = json.load(response)
         self.assertEqual(manifest["status"], "ok", json.dumps([
             (v["id"], v["error"]) for v in manifest["variations"]]))
-        self.assertEqual(len(manifest["variations"]), 5)
+        self.assertEqual(len(manifest["variations"]), 3)
         self.assertEqual(manifest["tonality"]["name"], "E minor")
         self.assertEqual(manifest["tonality"]["relative_key"], "G major")
         meter = pyln.Meter(44100)

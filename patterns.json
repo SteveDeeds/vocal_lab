@@ -1,50 +1,82 @@
 {
-  "bar_eighths": 8,
-  "strategies": [
+  "templates": [
     {
-      "id": "anchor_run",
-      "name": "Anchor & Run",
-      "description": "First stressed syllable anchors beat 1 as a quarter; eighth-note runs and a final hold. Chord tones on beats 1/3, scale steps between.",
-      "max_syllables_per_bar": 6,
-      "anchor_duration": 2,
-      "passing_duration": 1,
-      "strong_beats": [0, 4],
-      "step_direction": [1, 1, -1, -1]
+      "id": "gentle_arch",
+      "name": "Gentle Arch",
+      "description": "A four-bar rise and return. Strong chord-tone anchors frame lighter scale steps.",
+      "tonic_pc": 0,
+      "mode": "major",
+      "length_eighths": 32,
+      "notes": [
+        {"midi": 60, "start_eighth": 0, "eighths": 2, "rule": "chord", "priority": 3},
+        {"midi": 60, "start_eighth": 2, "eighths": 1, "rule": "scale", "priority": 1},
+        {"midi": 62, "start_eighth": 3, "eighths": 1, "rule": "scale", "priority": 1},
+        {"midi": 64, "start_eighth": 4, "eighths": 4, "rule": "chord", "priority": 2},
+        {"midi": 64, "start_eighth": 8, "eighths": 2, "rule": "chord", "priority": 3},
+        {"midi": 64, "start_eighth": 10, "eighths": 1, "rule": "scale", "priority": 1},
+        {"midi": 65, "start_eighth": 11, "eighths": 1, "rule": "scale", "priority": 1},
+        {"midi": 67, "start_eighth": 12, "eighths": 4, "rule": "chord", "priority": 2},
+        {"midi": 69, "start_eighth": 16, "eighths": 2, "rule": "chord", "priority": 3},
+        {"midi": 69, "start_eighth": 18, "eighths": 1, "rule": "scale", "priority": 1},
+        {"midi": 67, "start_eighth": 19, "eighths": 1, "rule": "scale", "priority": 1},
+        {"midi": 65, "start_eighth": 20, "eighths": 4, "rule": "chord", "priority": 2},
+        {"midi": 64, "start_eighth": 24, "eighths": 2, "rule": "chord", "priority": 3},
+        {"midi": 64, "start_eighth": 26, "eighths": 1, "rule": "scale", "priority": 1},
+        {"midi": 62, "start_eighth": 27, "eighths": 1, "rule": "scale", "priority": 1},
+        {"midi": 60, "start_eighth": 28, "eighths": 4, "rule": "chord", "priority": 3}
+      ]
     },
     {
-      "id": "syncopated",
-      "name": "Syncopated Push",
-      "description": "Stressed syllables anticipate strong beats by an eighth and hold across chord changes. Upward thirds/fourths/fifths resolve downward.",
-      "max_syllables_per_bar": 4,
-      "anticipation": 1,
-      "leaps": [3, 5, 7]
+      "id": "offbeat_answer",
+      "name": "Offbeat Answer",
+      "description": "Short repeated calls, offbeat answers, and deliberate breathing space before each new bar.",
+      "tonic_pc": 0,
+      "mode": "major",
+      "length_eighths": 64,
+      "notes": [
+        {"midi": 67, "start_eighth": 2, "eighths": 2, "rule": "chord", "priority": 3},
+        {"midi": 67, "start_eighth": 4, "eighths": 2, "rule": "scale", "priority": 1},
+        {"midi": 64, "start_eighth": 6, "eighths": 4, "rule": "scale", "priority": 2},
+        {"midi": 62, "start_eighth": 10, "eighths": 4, "rule": "chord", "priority": 2},
+        {"midi": 65, "start_eighth": 18, "eighths": 2, "rule": "chord", "priority": 3},
+        {"midi": 65, "start_eighth": 20, "eighths": 2, "rule": "scale", "priority": 1},
+        {"midi": 64, "start_eighth": 22, "eighths": 4, "rule": "scale", "priority": 2},
+        {"midi": 60, "start_eighth": 26, "eighths": 4, "rule": "chord", "priority": 2},
+        {"midi": 69, "start_eighth": 34, "eighths": 2, "rule": "chord", "priority": 3},
+        {"midi": 69, "start_eighth": 36, "eighths": 2, "rule": "scale", "priority": 1},
+        {"midi": 67, "start_eighth": 38, "eighths": 4, "rule": "scale", "priority": 2},
+        {"midi": 65, "start_eighth": 42, "eighths": 4, "rule": "chord", "priority": 2},
+        {"midi": 64, "start_eighth": 50, "eighths": 2, "rule": "chord", "priority": 3},
+        {"midi": 64, "start_eighth": 52, "eighths": 2, "rule": "scale", "priority": 1},
+        {"midi": 62, "start_eighth": 54, "eighths": 4, "rule": "scale", "priority": 2},
+        {"midi": 60, "start_eighth": 58, "eighths": 4, "rule": "chord", "priority": 3}
+      ]
     },
     {
-      "id": "conversational",
-      "name": "Delayed / Conversational Entry",
-      "description": "Quarter/dotted-quarter rests open chord bars; tight eighth/sixteenth speech-like groups follow. Final stresses carry the melodic motion.",
-      "max_syllables_per_bar": 6,
-      "rests": [2, 3],
-      "tight_durations": [1, 0.5],
-      "narrow_intervals": [0, 1, -1]
-    },
-    {
-      "id": "tresillo",
-      "name": "Tresillo Pop Groove",
-      "description": "Stress gravitates to 3+3+2 accents (0, 3, 6); chord-tone arpeggios alternate 1-3-5 and 5-3-1, with scale passing notes.",
-      "max_syllables_per_bar": 6,
-      "accents": [0, 3, 6],
-      "arpeggio": [0, 1, 2]
-    },
-    {
-      "id": "pattern_break",
-      "name": "3 + 1 Pattern Break",
-      "description": "Steady eighth/quarter phrases resolve down to the local tonic on earlier lines; the last line stretches half notes/dotted quarters, pauses before its last two words, and leaps upward.",
-      "max_syllables_per_bar": 6,
-      "steady_durations": [2, 1, 1],
-      "break_durations": [4, 3],
-      "pause_eighths": 2,
-      "final_leap": 7
+      "id": "rising_resolve",
+      "name": "Rising Resolve",
+      "description": "A low, repeated opening grows into a higher response, then settles into a long final note.",
+      "tonic_pc": 9,
+      "mode": "minor",
+      "length_eighths": 32,
+      "notes": [
+        {"midi": 57, "start_eighth": 0, "eighths": 3, "rule": "chord", "priority": 3},
+        {"midi": 57, "start_eighth": 3, "eighths": 1, "rule": "scale", "priority": 1},
+        {"midi": 60, "start_eighth": 4, "eighths": 2, "rule": "scale", "priority": 2},
+        {"midi": 62, "start_eighth": 6, "eighths": 2, "rule": "scale", "priority": 1},
+        {"midi": 64, "start_eighth": 8, "eighths": 3, "rule": "chord", "priority": 3},
+        {"midi": 64, "start_eighth": 11, "eighths": 1, "rule": "scale", "priority": 1},
+        {"midi": 62, "start_eighth": 12, "eighths": 2, "rule": "scale", "priority": 2},
+        {"midi": 60, "start_eighth": 14, "eighths": 2, "rule": "scale", "priority": 1},
+        {"midi": 65, "start_eighth": 16, "eighths": 3, "rule": "chord", "priority": 3},
+        {"midi": 65, "start_eighth": 19, "eighths": 1, "rule": "scale", "priority": 1},
+        {"midi": 64, "start_eighth": 20, "eighths": 2, "rule": "scale", "priority": 2},
+        {"midi": 62, "start_eighth": 22, "eighths": 2, "rule": "scale", "priority": 1},
+        {"midi": 60, "start_eighth": 24, "eighths": 1, "rule": "chord", "priority": 3},
+        {"midi": 60, "start_eighth": 25, "eighths": 1, "rule": "scale", "priority": 1},
+        {"midi": 59, "start_eighth": 26, "eighths": 2, "rule": "scale", "priority": 2},
+        {"midi": 57, "start_eighth": 28, "eighths": 4, "rule": "chord", "priority": 3}
+      ]
     }
   ]
 }

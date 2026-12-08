@@ -138,10 +138,20 @@ def parse_inputs(lyrics: str, chords: str) -> dict:
         if not words or leftover:
             raise ValueError(f"Line {i + 1}: use English words and punctuation (unsupported: {leftover!r}).")
         chord_text = chord_lines[min(i, len(chord_lines) - 1)].strip()
-        symbols = chord_text.replace("|", " ").split()
+        explicit_bars = "|" in chord_text or "-" in chord_text
+        symbol_groups = [group.split() for group in re.split(r"[|-]", chord_text)]
+        if explicit_bars:
+            if not symbol_groups[0]:
+                symbol_groups.pop(0)
+            if symbol_groups and not symbol_groups[-1]:
+                symbol_groups.pop()
+            if not symbol_groups or any(not group for group in symbol_groups):
+                raise ValueError(f"Line {i + 1}: each bar needs at least one chord; empty bars are not supported.")
+        symbols = [symbol for group in symbol_groups for symbol in group]
         if not symbols or len(symbols) > 16:
             raise ValueError(f"Line {i + 1}: enter between 1 and 16 chords.")
-        parsed_chords = [parse_chord(s) for s in symbols]
+        parsed_bars = [[parse_chord(symbol) for symbol in group] for group in symbol_groups]
+        parsed_chords = [chord for bar in parsed_bars for chord in bar]
         syllables = []
         for wi, word in enumerate(words):
             for syl in syllabify(word, warnings):
@@ -149,14 +159,16 @@ def parse_inputs(lyrics: str, chords: str) -> dict:
         if len(syllables) > 64:
             raise ValueError(f"Line {i + 1} has more than 64 syllables; split it into shorter lines.")
         lines.append({"index": i, "lyrics": text.strip(), "chord_text": chord_text,
-                      "syllables": syllables, "chords": parsed_chords})
+                      "syllables": syllables, "chords": parsed_chords,
+                      "chord_bars": parsed_bars if explicit_bars else None})
     if sum(len(line["syllables"]) for line in lines) > 256:
         raise ValueError("Use at most 256 syllables per session.")
     tonality = infer_key([line["chords"] for line in lines])
     if tonality["chromatic_chords"]:
         warnings.append(f"Best-fit key: {tonality['name']}. Non-diatonic chords: "
                         f"{', '.join(tonality['chromatic_chords'])}. Accompaniment keeps the entered chords; "
-                        "melodies stay in the inferred scale.")
+                        "scale-constrained melody notes use the inferred scale; chord-constrained notes "
+                        "may use these chords' chromatic tones.")
     warnings = list(dict.fromkeys(warnings))
     for warning in warnings:
         logging.getLogger(__name__).warning(warning)
