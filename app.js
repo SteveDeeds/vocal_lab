@@ -143,7 +143,7 @@ const roll = document.getElementById("piano-roll");
 const ideaSelect = document.getElementById("idea-select");
 const lineSelect = document.getElementById("line-select");
 const editorStatus = document.getElementById("editor-status");
-const ROW = 24;
+let ROW = 24;
 let UNIT = 36;
 const KEYS = 68;
 const RULER = 58;
@@ -153,6 +153,7 @@ let custom = null;
 let customRender = null;
 let renderingVocals = false;
 let selectedNote = -1;
+let selectedPart = -1;
 let lineDrafts = [];
 let drag = null;
 let audioContext = null;
@@ -166,6 +167,42 @@ const snap = (value) => Math.round(value * 2) / 2;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const isCustom = () => Boolean(custom);
 const pitchRange = () => currentSession.input.vocal_octave === "alto" ? [60, 79] : [48, 67];
+const editPitchRange = () => selectedPart < 0 ? pitchRange() : [0, 127];
+const rollPitchRange = () => {
+  const [low, high] = pitchRange();
+  const pitches = displayedIdea().syllables.map((s) => s.midi);
+  return [Math.min(low, ...pitches), Math.max(high, ...pitches)];
+};
+const partColor = (index) => index < 0 ? "#c0a8ef" : `hsl(${(160 - index * 137.508 % 360 + 360) % 360}, 65%, 75%)`;
+const partName = (index, draft = custom) => index < 0 ? "Melody" : `${index + 1}. ${draft.harmonies[index].name}`;
+function partNotes(draft, lineIndex, partIndex) {
+  return draft.syllables.filter((s) => s.line_index === lineIndex).map((s, i) => ({
+    ...s, midi: partIndex < 0 ? s.midi : draft.harmonies[partIndex].pitches[i],
+    editor_index: draft.syllables.indexOf(s), part_index: partIndex, part_name: partName(partIndex, draft)
+  }));
+}
+function selectedNotes() {
+  if (selectedPart < 0) return custom.syllables;
+  const notes = [];
+  for (const note of partNotes(custom, Number(lineSelect.value), selectedPart)) notes[note.editor_index] = note;
+  return notes;
+}
+function updateParts() {
+  const selector = document.getElementById("part-select");
+  selector.replaceChildren(el("option", { value: -1 }, "Melody"),
+    ...(custom.harmonies || []).map((part, i) => el("option", { value: i }, partName(i))));
+  selector.value = String(selectedPart);
+  document.getElementById("part-legend").replaceChildren(
+    ...[-1, ...(custom.harmonies || []).map((_, i) => i)].map((part) =>
+      el("span", {}, el("i", { class: "swatch", style: `background:${partColor(part)}` }), partName(part))));
+  document.getElementById("remove-harmony").disabled = selectedPart < 0;
+  document.getElementById("roll-help").textContent = selectedPart < 0
+    ? "Click any colored note to edit its part. Drag melody notes to move them; drag the right edge to resize. Sixteenth-note snap within the line and vocal range. Arrow keys move; Shift + Left/Right resizes. Harmony timing follows the melody. Gray notes are read-only."
+    : "Click any colored note to edit its part. Harmony pitches are independent: drag vertically, use Up/Down, or the Pitch field (MIDI 0-127). Lyrics, start times, and lengths are locked to the melody. Gray notes are read-only.";
+  const [low, high] = editPitchRange();
+  document.getElementById("note-pitch").replaceChildren(
+    ...Array.from({ length: high - low + 1 }, (_, i) => el("option", { value: high - i }, pitchName(high - i))));
+}
 const selectedIdea = () => custom;
 const storageKey = () => `phrasing-lab.lines.v2.${currentSession.id}`;
 const timelineEnd = (idea) => Math.max(
@@ -195,8 +232,9 @@ function displayedIdea() {
     .map((item) => ({ ...item, start_eighth: Math.max(start, item.start_eighth) - start + offset,
       eighths: Math.min(end, item.start_eighth + item.eighths) - Math.max(start, item.start_eighth) }));
   const length = window.end - window.start;
-  const syllables = clip(custom.syllables.filter((s) => s.line_index === index), window.start, window.end)
-    .map((note) => ({ ...note, editor_index: custom.syllables.findIndex((s) => s.index === note.index) }));
+  const allNotes = (draft, line) => [-1, ...(draft.harmonies || []).map((_, i) => i)]
+    .flatMap((part) => partNotes(draft, line, part));
+  const syllables = clip(allNotes(custom, index), window.start, window.end);
   const chords = clip(custom.chords, window.start, window.end);
   let end = length;
   if (lineDrafts[index + 1]) {
@@ -205,12 +243,20 @@ function displayedIdea() {
     const nextStart = next.lines[index + 1].start_eighth;
     const nextEnd = Math.min(nextWindow.end, nextStart + 8);
     // The next line's pickup belongs just before the bar boundary.
-    syllables.push(...clip(next.syllables.filter((s) => s.line_index === index + 1),
+    syllables.push(...clip(allNotes(next, index + 1),
       nextWindow.start, nextEnd, length - (nextStart - nextWindow.start)).map((note) => ({ ...note, next_bar: true })));
     chords.push(...clip(next.chords, nextStart, nextEnd, length));
     end += nextEnd - nextStart;
   }
-  return { ...custom, syllables, chords, lines: [{ end_eighth: end }],
+  const unisons = new Map();
+  for (const note of syllables) {
+    const key = `${Boolean(note.next_bar)}:${note.editor_index}:${note.midi}`;
+    if (!unisons.has(key)) unisons.set(key, []);
+    unisons.get(key).push(note);
+  }
+  for (const group of unisons.values()) group.forEach((note, i) =>
+    Object.assign(note, { stack_index: i, stack_count: group.length }));
+  return { ...custom, syllables, preview_syllables: syllables, chords, lines: [{ end_eighth: end }],
     pickup_eighths: custom.lines[index].start_eighth - window.start, active_end: length };
 }
 
@@ -303,11 +349,11 @@ function showSession(manifest) {
 }
 
 function customFrom(source) {
-  return { ...structuredClone(source), id: "custom", name: source.name, source_id: source.id, files: {} };
+  return { ...structuredClone(source), id: "custom", name: source.name, source_id: source.id, files: {}, harmonies: [] };
 }
 
 function customData() {
-  return { version: 1, session_id: currentSession.id, source_id: custom.source_id,
+  return { version: 1, session_id: currentSession.id, source_id: custom.source_id, harmonies: structuredClone(custom.harmonies),
     ...(custom.vocal_render_id ? { vocal_render_id: custom.vocal_render_id } : {}),
     syllables: custom.syllables.map(({ text, midi, start_eighth, eighths }) => ({ text, midi, start_eighth, eighths })) };
 }
@@ -315,6 +361,7 @@ function customData() {
 function linesData() {
   return { version: 2, session_id: currentSession.id, lines: lineDrafts.map((draft) => ({
     version: 1, session_id: currentSession.id, source_id: draft.source_id,
+    harmonies: draft.harmonies,
     ...(draft.vocal_render_id ? { vocal_render_id: draft.vocal_render_id } : {}),
     syllables: draft.syllables.map(({ text, midi, start_eighth, eighths }) => ({ text, midi, start_eighth, eighths }))
   })) };
@@ -326,7 +373,7 @@ function validateLines(data) {
     throw new Error("Choose a line-editor JSON file saved for this song session.");
   }
   return data.lines.map((data, index) => {
-    const draft = validateCustom(data);
+    const draft = validateCustom(data, index);
     const window = lineWindow(draft, index);
     if (draft.syllables.some((s) => s.line_index === index &&
         (s.start_eighth < window.start || s.start_eighth + s.eighths > window.end))) {
@@ -337,10 +384,21 @@ function validateLines(data) {
 }
 
 function currentLineSignature() {
-  const view = displayedIdea();
-  return noteSignature(view.syllables.filter((s) => !s.next_bar));
+  const index = Number(lineSelect.value);
+  const offset = lineWindow(custom, index).start;
+  return scoreSignature(custom.syllables.filter((s) => s.line_index === index)
+    .map((s) => ({ ...s, start_eighth: s.start_eighth - offset })), custom.harmonies);
 }
 
+function scoreSignature(notes, harmonies = []) {
+  return JSON.stringify([noteSignature(notes), harmonies.map(({ name, pitches }) => ({ name, pitches }))]);
+}
+
+function validateRenderedHarmonies(row, expected) {
+  if (scoreSignature([], row.harmonies) !== scoreSignature([], expected)) {
+    throw new Error("The server did not return the requested harmony parts. Restart the local app_server.py server to load harmony support, then render again. Your notes have not been changed.");
+  }
+}
 function noteSignature(notes) {
   return JSON.stringify(notes.map(({ text, midi, start_eighth, eighths }) => ({ text, midi, start_eighth, eighths })));
 }
@@ -379,7 +437,7 @@ async function restoreCustomRender() {
   }
 }
 
-function validateCustom(data) {
+function validateCustom(data, lineIndex = Number(lineSelect.value)) {
   if (!data || data.version !== 1 || data.session_id !== currentSession.id) {
     throw new Error("Choose a note JSON file saved for this song session.");
   }
@@ -410,6 +468,15 @@ function validateCustom(data) {
     return updateNoteMetadata({ ...source.syllables[i], text: note.text.trim(), midi: note.midi,
       start_eighth: note.start_eighth, eighths: note.eighths }, draft);
   });
+  if (data.harmonies !== undefined) {
+    const count = draft.syllables.filter((s) => s.line_index === lineIndex).length;
+    if (!Array.isArray(data.harmonies) || data.harmonies.some((part) =>
+      !part || !["Harmony above", "Harmony below"].includes(part.name) || !Array.isArray(part.pitches) ||
+      part.pitches.length !== count || part.pitches.some((midi) => !Number.isInteger(midi) || midi < 0 || midi > 127))) {
+      throw new Error("Harmony parts must have one MIDI pitch (0-127) per melody note in this line.");
+    }
+    draft.harmonies = structuredClone(data.harmonies);
+  }
   return draft;
 }
 
@@ -425,7 +492,7 @@ function saveDraft() {
 
 function generateLine() {
   const source = currentSession.variations.find((v) => v.id === ideaSelect.value);
-  if (!confirm("Generate this phrasing idea? This will overwrite the notes on the current line. Other lines and edited syllables will be kept.")) return;
+  if (!confirm("Generate this phrasing idea? This will overwrite the notes and remove harmonies on the current line. Other lines and edited syllables will be kept.")) return;
   stopPreview();
   pausePlayers();
   const index = Number(lineSelect.value);
@@ -445,6 +512,7 @@ function selectIdea() {
   pausePlayers();
   drag = null;
   selectedNote = -1;
+  selectedPart = -1;
   const idea = selectedIdea();
   const index = Number(lineSelect.value);
   document.getElementById("idea-title").textContent = `Line ${index + 1}: ${lineLyrics(idea, index)}`;
@@ -460,15 +528,26 @@ function selectIdea() {
   document.getElementById("custom-vocal-controls").hidden = false;
   document.getElementById("vocal-status").hidden = !isCustom() || !document.getElementById("vocal-status").textContent;
   document.getElementById("save-custom").disabled = !custom;
-  document.getElementById("roll-help").textContent =
-    "Drag a note to move it; drag its right edge to resize. Sixteenth-note snap. Notes stay in this line and vocal range. Arrow keys move; Shift + Left/Right resizes. Gray notes preview the next bar and cannot be edited.";
-  document.getElementById("note-pitch").replaceChildren(
-    ...Array.from({ length: high - low + 1 }, (_, i) => el("option", { value: high - i }, pitchName(high - i)))
-  );
+  updateParts();
   renderRoll();
   renderMedia();
   updateInspector();
   editorMessage("Editing one line. Choose a phrasing idea and Generate line to replace its notes.");
+}
+
+function appendStemMedia(media, row) {
+  const parts = [["dry_melody", "Melody"],
+    ...(row.harmonies || []).map((part, i) => [`dry_harmony_${i + 1}`, `Harmony ${i + 1}: ${part.name}`])]
+    .filter(([kind]) => row.files[kind]);
+  if (!parts.length) return;
+  const players = el("div", { class: "players" });
+  const links = el("div", { class: "download-links" });
+  for (const [kind, label] of parts) {
+    players.append(el("label", {}, label,
+      el("audio", { controls: "", preload: "none", src: row.files[kind], "aria-label": `${label} dry stem` })));
+    links.append(el("a", { href: row.files[kind], download: "" }, `${label} stem WAV`));
+  }
+  media.append(el("h4", {}, "Dry vocal stems"), players, links);
 }
 
 function renderMedia() {
@@ -482,7 +561,7 @@ function renderMedia() {
       return;
     }
     idea = customRender.variations[0];
-    if (noteSignature(idea.syllables) !== currentLineSignature()) {
+    if (scoreSignature(idea.syllables, idea.harmonies) !== currentLineSignature()) {
       if (!renderingVocals) vocalMessage("This line has changed since rendering. Render vocals again for the current notes.");
       media.append(el("p", { class: "warnings" }, "Your notes or syllables have changed since the last vocal render. Render vocals again to hear the current version."),
         el("a", { href: customRender.manifest_url, download: "" }, "Download previous render manifest"));
@@ -509,17 +588,19 @@ function renderMedia() {
     if (idea.files[kind]) links.append(el("a", { href: idea.files[kind], download: "" }, label));
   }
   media.append(players, links);
+  appendStemMedia(media, idea);
   if (idea.notes?.length) media.append(el("details", { class: "detail" }, el("summary", {}, "Engine rendering notes"),
     el("ul", {}, ...idea.notes.map((n) => el("li", {}, n)))));
 }
 
 function renderRoll() {
   const idea = displayedIdea();
-  const [low, high] = pitchRange();
+  ROW = Math.max(24, ...idea.syllables.map((s) => s.stack_count * 16));
+  const [low, high] = rollPitchRange();
   const end = timelineEnd(idea);
   UNIT = Math.min(36, Math.max(18, (roll.clientWidth - KEYS - 16) / end));
   const width = end * UNIT;
-  const stage = el("div", { class: "roll-stage", style: `width:${KEYS + width}px;height:${RULER + (high - low + 1) * ROW}px` });
+  const stage = el("div", { class: "roll-stage", "data-high": high, style: `width:${KEYS + width}px;height:${RULER + (high - low + 1) * ROW}px` });
   const ruler = el("div", { class: "roll-ruler" }, el("div", { class: "ruler-corner" }, "PITCH"));
   const pickup = idea.pickup_eighths || 0;
   if (pickup) ruler.append(el("span", { class: "bar-label", style: `left:${KEYS}px;width:${pickup * UNIT}px` }, "PU"));
@@ -535,7 +616,7 @@ function renderRoll() {
     const black = [1, 3, 6, 8, 10].includes(midi % 12);
     const inScale = scale.includes(midi % 12);
     const row = el("div", { class: `pitch-row${black ? " black-key" : ""}${inScale ? " in-scale" : ""}`,
-      "data-midi": midi, style: `top:${RULER + (high - midi) * ROW}px` });
+      "data-midi": midi, style: `top:${RULER + (high - midi) * ROW}px;height:${ROW}px` });
     for (const chord of idea.chords) {
       if (chord.chord_tones.includes(midi % 12)) row.append(el("div", {
         class: "chord-shade", "data-chord": chord.name,
@@ -552,13 +633,14 @@ function renderRoll() {
   stage.append(grid);
   if (end > idea.active_end) stage.append(el("div", { class: "next-bar-shade",
     style: `left:${KEYS + idea.active_end * UNIT}px;width:${(end - idea.active_end) * UNIT}px` }));
-  idea.syllables.forEach((s, i) => {
-    const note = el(s.next_bar ? "div" : "button", { ...(s.next_bar ? {} : { type: "button", "data-index": s.editor_index }),
-      class: `roll-note${s.next_bar ? " next-bar" : " editable"}` },
+  idea.syllables.forEach((s) => {
+    const note = el(s.next_bar ? "div" : "button", { ...(s.next_bar ? {} : { type: "button", "data-index": s.editor_index, "data-part": s.part_index }),
+      style: `--part-color:${partColor(s.part_index)}`,
+      class: `roll-note${s.part_index >= 0 ? " harmony" : ""}${s.next_bar ? " next-bar" : " editable"}` },
       el("span", { class: "syllable" }, s.text));
-    if (!s.next_bar) note.append(el("span", { class: "resize-handle", "aria-hidden": "true", title: "Drag to change length" }));
-    positionNote(note, s, true);
+    if (!s.next_bar && s.part_index < 0) note.append(el("span", { class: "resize-handle", "aria-hidden": "true", title: "Drag to change length" }));
     stage.append(note);
+    positionNote(note, s, true);
   });
   stage.append(el("div", { class: "playhead", hidden: "" }));
   roll.replaceChildren(stage);
@@ -576,30 +658,39 @@ new ResizeObserver(() => {
 }).observe(roll);
 
 function positionNote(node, note, local = false) {
-  const [, high] = pitchRange();
+  const high = Number(node.parentElement.dataset.high);
   const start = local ? note.start_eighth : note.start_eighth - lineWindow(custom, Number(lineSelect.value)).start;
+  const laneHeight = ROW / (note.stack_count || 1);
+  const height = Math.min(20, laneHeight - 4);
   node.style.left = `${KEYS + start * UNIT + 1}px`;
-  node.style.top = `${RULER + (high - note.midi) * ROW + 2}px`;
+  node.style.top = `${RULER + (high - note.midi) * ROW + (note.stack_index || 0) * laneHeight + (laneHeight - height) / 2}px`;
+  node.style.height = `${height}px`;
+  node.style.lineHeight = `${height - 2}px`;
+  node.style.fontSize = `${Math.min(11, height - 2)}px`;
   node.style.width = `${note.eighths * UNIT - 2}px`;
-  const label = `${note.next_bar ? "Next bar: " : ""}${note.text}, ${pitchName(note.midi)}, ${gridPosition(start, displayedIdea().pickup_eighths)}, length ${note.eighths / 2} beats`;
+  const label = `${note.next_bar ? "Next bar: " : ""}${note.part_name}, ${note.text}, ${pitchName(note.midi)}, ${gridPosition(start, displayedIdea().pickup_eighths)}, length ${note.eighths / 2} beats`;
   node.title = label;
   node.setAttribute("aria-label", label);
 }
 
 function updateInspector() {
-  const note = selectedIdea()?.syllables[selectedNote];
+  const note = custom ? selectedNotes()[selectedNote] : null;
   for (const id of ["note-syllable", "note-pitch", "note-start", "note-length", "apply-note"]) {
     document.getElementById(id).disabled = !note || !isCustom();
   }
+  for (const id of ["note-syllable", "note-start", "note-length"]) {
+    document.getElementById(id).disabled = !note || selectedPart >= 0;
+  }
   document.getElementById("note-selection").textContent = note
-    ? `${note.text} / ${pitchName(note.midi)} / ${gridPosition(note.start_eighth - lineWindow(custom, Number(lineSelect.value)).start, displayedIdea().pickup_eighths)} / chord ${note.chord}`
+    ? `${partName(selectedPart)} / ${note.text} / ${pitchName(note.midi)} / ${gridPosition(note.start_eighth - lineWindow(custom, Number(lineSelect.value)).start, displayedIdea().pickup_eighths)} / chord ${note.chord}`
     : "Select a note to inspect it.";
   document.getElementById("note-syllable").value = note?.text || "";
   document.getElementById("note-pitch").value = note?.midi ?? "";
   document.getElementById("note-start").value = note ? (note.start_eighth - lineWindow(custom, Number(lineSelect.value)).start) / 2 : "";
   document.getElementById("note-length").value = note ? note.eighths / 2 : "";
   for (const node of roll.querySelectorAll(".roll-note")) {
-    const active = node.hasAttribute("data-index") && Number(node.dataset.index) === selectedNote;
+    const active = node.hasAttribute("data-index") && Number(node.dataset.index) === selectedNote &&
+      Number(node.dataset.part) === selectedPart;
     node.classList.toggle("selected", active);
     node.setAttribute("aria-pressed", String(active));
   }
@@ -621,28 +712,94 @@ function noteBounds(index) {
 }
 
 function refreshNote(index) {
-  const node = roll.querySelector(`.roll-note[data-index="${index}"]`);
-  const note = custom.syllables[index];
-  updateNoteMetadata(note, custom);
-  node.querySelector(".syllable").textContent = note.text;
+  updateNoteMetadata(custom.syllables[index], custom);
+  for (const note of displayedIdea().syllables.filter((s) => !s.next_bar && s.editor_index === index)) {
+    const node = roll.querySelector(`.roll-note[data-index="${index}"][data-part="${note.part_index}"]`);
+    node.querySelector(".syllable").textContent = note.text;
+    positionNote(node, note, true);
+  }
   const lineIndex = Number(lineSelect.value);
   document.getElementById("idea-title").textContent = `Line ${lineIndex + 1}: ${lineLyrics(custom, lineIndex)}`;
   lineSelect.selectedOptions[0].textContent = `${lineIndex + 1}. ${lineLyrics(custom, lineIndex)}`;
-  positionNote(node, note);
   updateInspector();
 }
+
+function selectRollNote(node) {
+  const part = Number(node.dataset.part);
+  if (selectedPart !== part) {
+    selectedPart = part;
+    updateParts();
+  }
+  selectedNote = Number(node.dataset.index);
+  updateInspector();
+}
+
+function setEditedPitch(index, midi) {
+  if (selectedPart < 0) custom.syllables[index].midi = midi;
+  else {
+    const lineNotes = custom.syllables.filter((s) => s.line_index === Number(lineSelect.value));
+    custom.harmonies[selectedPart].pitches[lineNotes.indexOf(custom.syllables[index])] = midi;
+  }
+}
+
+function addHarmony(direction) {
+  const index = Number(lineSelect.value);
+  try {
+    const pitches = partNotes(custom, index, -1).map((note) => {
+      const chord = custom.chords.find((c) => c.start_eighth <= note.start_eighth &&
+        c.start_eighth + c.eighths > note.start_eighth);
+      if (!chord?.chord_tones?.length) throw new Error("No chord is available at a melody note.");
+      for (let midi = note.midi + direction; midi >= 0 && midi <= 127; midi += direction) {
+        if (chord.chord_tones.includes(midi % 12)) return midi;
+      }
+      throw new Error("No chord tone exists in that direction within MIDI pitch limits.");
+    });
+    stopPreview();
+    pausePlayers();
+    custom.harmonies.push({ name: direction > 0 ? "Harmony above" : "Harmony below", pitches });
+    selectedPart = custom.harmonies.length - 1;
+    selectedNote = -1;
+    updateParts();
+    renderRoll();
+    updateInspector();
+    saveDraft();
+  } catch (error) {
+    editorMessage(`Could not add harmony: ${error.message}`, true);
+  }
+}
+document.getElementById("add-harmony-above").addEventListener("click", () => addHarmony(1));
+document.getElementById("add-harmony-below").addEventListener("click", () => addHarmony(-1));
+document.getElementById("part-select").addEventListener("change", (event) => {
+  stopPreview();
+  selectedPart = Number(event.target.value);
+  selectedNote = -1;
+  updateParts();
+  updateInspector();
+  editorMessage(selectedPart < 0 ? "Editing melody. Harmony timing follows your edits." :
+    "Editing harmony pitches. Timing and lyrics are locked to the melody; drag vertically or use Up/Down.");
+});
+document.getElementById("remove-harmony").addEventListener("click", () => {
+  if (selectedPart < 0) return;
+  stopPreview();
+  custom.harmonies.splice(selectedPart, 1);
+  selectedPart = -1;
+  selectedNote = -1;
+  updateParts();
+  renderRoll();
+  updateInspector();
+  saveDraft();
+});
 
 roll.addEventListener("pointerdown", (event) => {
   const node = event.target.closest(".roll-note[data-index]");
   if (!node || event.button !== 0) return;
   stopPreview();
-  selectedNote = Number(node.dataset.index);
-  updateInspector();
+  selectRollNote(node);
   if (!isCustom()) return;
   event.preventDefault();
   node.focus({ preventScroll: true });
-  drag = { index: selectedNote, pointer: event.pointerId, x: event.clientX, y: event.clientY,
-    scrollX: roll.scrollLeft, scrollY: roll.scrollTop, original: { ...custom.syllables[selectedNote] },
+  drag = { index: selectedNote, part: selectedPart, pointer: event.pointerId, x: event.clientX, y: event.clientY,
+    scrollX: roll.scrollLeft, scrollY: roll.scrollTop, original: { ...selectedNotes()[selectedNote] },
     resize: Boolean(event.target.closest(".resize-handle")) };
   node.setPointerCapture(event.pointerId);
   node.classList.add("dragging");
@@ -651,10 +808,13 @@ roll.addEventListener("pointerdown", (event) => {
 roll.addEventListener("pointermove", (event) => {
   if (!drag || drag.pointer !== event.pointerId) return;
   const [min, max] = noteBounds(drag.index);
-  const [low, high] = pitchRange();
+  const [low, high] = editPitchRange();
   const delta = snap((event.clientX - drag.x + roll.scrollLeft - drag.scrollX) / UNIT);
   const note = custom.syllables[drag.index];
-  if (drag.resize) note.eighths = clamp(drag.original.eighths + delta, 0.5, max - note.start_eighth);
+  if (selectedPart >= 0) {
+    setEditedPitch(drag.index, clamp(drag.original.midi -
+      Math.round((event.clientY - drag.y + roll.scrollTop - drag.scrollY) / ROW), low, high));
+  } else if (drag.resize) note.eighths = clamp(drag.original.eighths + delta, 0.5, max - note.start_eighth);
   else {
     note.start_eighth = clamp(drag.original.start_eighth + delta, min, max - note.eighths);
     note.midi = clamp(drag.original.midi - Math.round((event.clientY - drag.y + roll.scrollTop - drag.scrollY) / ROW), low, high);
@@ -664,45 +824,51 @@ roll.addEventListener("pointermove", (event) => {
 
 function finishDrag(event) {
   if (!drag || drag.pointer !== event.pointerId) return;
-  const node = roll.querySelector(`.roll-note[data-index="${drag.index}"]`);
+  const node = roll.querySelector(`.roll-note[data-index="${drag.index}"][data-part="${drag.part}"]`);
   if (event.type === "pointercancel") {
-    custom.syllables[drag.index] = drag.original;
+    if (selectedPart < 0) custom.syllables[drag.index] = drag.original;
+    else setEditedPitch(drag.index, drag.original.midi);
     refreshNote(drag.index);
     editorMessage("Drag cancelled; note restored.");
   } else saveDraft();
   node.classList.remove("dragging");
   drag = null;
+  renderRoll();
+  updateInspector();
+  roll.querySelector(`.roll-note[data-index="${selectedNote}"][data-part="${selectedPart}"]`).focus();
 }
 roll.addEventListener("pointerup", finishDrag);
 roll.addEventListener("pointercancel", finishDrag);
 roll.addEventListener("click", (event) => {
   const note = event.target.closest(".roll-note[data-index]");
   if (!note) return;
-  selectedNote = Number(note.dataset.index);
-  updateInspector();
+  selectRollNote(note);
 });
 roll.addEventListener("focusin", (event) => {
   if (!event.target.matches(".roll-note[data-index]")) return;
-  selectedNote = Number(event.target.dataset.index);
-  updateInspector();
+  selectRollNote(event.target);
 });
 roll.addEventListener("keydown", (event) => {
   if (!event.target.matches(".roll-note") || !isCustom() ||
       !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
   event.preventDefault();
   stopPreview();
+  selectRollNote(event.target);
   const index = Number(event.target.dataset.index);
-  const note = custom.syllables[index];
+  const note = selectedNotes()[index];
   const [min, max] = noteBounds(index);
-  const [low, high] = pitchRange();
+  const [low, high] = editPitchRange();
   if (event.key === "ArrowUp" || event.key === "ArrowDown") {
-    note.midi = clamp(note.midi + (event.key === "ArrowUp" ? 1 : -1), low, high);
-  } else {
+    setEditedPitch(index, clamp(note.midi + (event.key === "ArrowUp" ? 1 : -1), low, high));
+  } else if (selectedPart < 0) {
     const change = event.key === "ArrowRight" ? 0.5 : -0.5;
     if (event.shiftKey) note.eighths = clamp(note.eighths + change, 0.5, max - note.start_eighth);
     else note.start_eighth = clamp(note.start_eighth + change, min, max - note.eighths);
   }
-  refreshNote(index);
+  updateNoteMetadata(custom.syllables[index], custom);
+  renderRoll();
+  updateInspector();
+  roll.querySelector(`.roll-note[data-index="${index}"][data-part="${selectedPart}"]`).focus();
   saveDraft();
 });
 
@@ -713,6 +879,17 @@ document.getElementById("note-editor").addEventListener("submit", (event) => {
   const note = custom.syllables[selectedNote];
   const text = document.getElementById("note-syllable").value.trim();
   const midi = Number(document.getElementById("note-pitch").value);
+  if (selectedPart >= 0) {
+    if (!Number.isInteger(midi) || midi < 0 || midi > 127) {
+      editorMessage("Harmony pitch must be a MIDI note from 0 to 127.", true);
+      return;
+    }
+    setEditedPitch(selectedNote, midi);
+    renderRoll();
+    updateInspector();
+    saveDraft();
+    return;
+  }
   const offset = lineWindow(custom, Number(lineSelect.value)).start;
   const start = Number(document.getElementById("note-start").value) * 2 + offset;
   const length = Number(document.getElementById("note-length").value) * 2;
@@ -726,6 +903,8 @@ document.getElementById("note-editor").addEventListener("submit", (event) => {
   }
   Object.assign(note, { text, midi, start_eighth: start, eighths: length });
   refreshNote(selectedNote);
+  renderRoll();
+  updateInspector();
   saveDraft();
 });
 
@@ -759,7 +938,7 @@ document.getElementById("load-custom").addEventListener("change", async (event) 
     if (file.size > 2 * 1024 * 1024) throw new Error("Line JSON must be smaller than 2 MB.");
     const data = JSON.parse(await file.text());
     if (currentSession.id !== sessionId) throw new Error("The song changed while loading. Select the file again.");
-    const imported = data.version === 1 ? custom.lines.map(() => validateCustom(data)) : validateLines(data);
+    const imported = data.version === 1 ? custom.lines.map((_, index) => validateCustom(data, index)) : validateLines(data);
     if (!confirm("Replace all your line edits with this file?")) return;
     lineDrafts = imported;
     custom = lineDrafts[Number(lineSelect.value)];
@@ -802,6 +981,7 @@ document.getElementById("render-vocals").addEventListener("click", async () => {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload)
     });
     validateLineRender(result, draft, sourceSession, lineIndex);
+    validateRenderedHarmonies(result.variations[0], payload.harmonies);
     draft.vocal_render_id = result.id;
     if (currentSession.id === sourceSession) saveDraft();
     if (custom !== draft || currentSession.id !== sourceSession || Number(lineSelect.value) !== lineIndex) {
@@ -844,6 +1024,19 @@ function previewVoice(midi, time, duration, wave, volume, attack) {
   previewNodes.push({ oscillator, gain });
 }
 
+function previewClick(time, duration, accented) {
+  const oscillator = audioContext.createOscillator();
+  const gain = audioContext.createGain();
+  oscillator.frequency.value = accented ? 2500 : 1800;
+  gain.gain.setValueAtTime(0, time);
+  gain.gain.linearRampToValueAtTime(accented ? 0.28 : 0.2, time + Math.min(0.001, duration / 4));
+  gain.gain.exponentialRampToValueAtTime(0.0001, time + duration);
+  oscillator.connect(gain).connect(audioContext.destination);
+  oscillator.start(time);
+  oscillator.stop(time + duration);
+  previewNodes.push({ oscillator, gain });
+}
+
 function stopPreview() {
   const wasPlaying = previewNodes.length > 0;
   previewRequest++;
@@ -878,8 +1071,8 @@ document.getElementById("preview").addEventListener("click", async () => {
     const seconds = 30 / idea.tempo_bpm;
     const flute = audioContext.createPeriodicWave(new Float32Array(5), new Float32Array([0, 1, 0.15, 0.08, 0.035]));
     const organ = audioContext.createPeriodicWave(new Float32Array(7), new Float32Array([0, 1, 0.5, 0.3, 0.2, 0.1, 0.05]));
-    for (const note of idea.syllables) {
-      previewVoice(note.midi, start + note.start_eighth * seconds, note.eighths * seconds, flute, 0.19, 0.025);
+    for (const note of idea.preview_syllables) {
+      previewVoice(note.midi, start + note.start_eighth * seconds, note.eighths * seconds, flute, 0.19 / Math.sqrt(1 + (custom.harmonies || []).length), 0.025);
     }
     for (const chord of idea.chords) {
       for (const midi of chord.voicing_midi) {
@@ -889,6 +1082,13 @@ document.getElementById("preview").addEventListener("click", async () => {
     }
     const playhead = roll.querySelector(".playhead");
     const end = timelineEnd(idea);
+    if (document.getElementById("preview-click").checked) {
+      const pickup = idea.pickup_eighths || 0;
+      for (let position = pickup % 2; position < end; position += 2) {
+        previewClick(start + position * seconds, Math.min(0.06, (end - position) * seconds),
+          (position - pickup) % 8 === 0);
+      }
+    }
     const tick = () => {
       const position = Math.max(0, (audioContext.currentTime - start) / seconds);
       if (position >= end) {
@@ -915,6 +1115,7 @@ document.getElementById("stop-preview").addEventListener("click", () => {
   stopPreview();
   editorMessage("Flute + organ preview stopped.");
 });
+document.getElementById("preview-click").addEventListener("change", stopPreview);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) stopPreview();
 });
@@ -1039,6 +1240,7 @@ function dsSettings() {
 function dsScore() {
   return { version: 1, session_id: currentSession.id, lines: lineDrafts.map((draft, index) => ({
     source_id: draft.source_id,
+    harmonies: structuredClone(draft.harmonies),
     syllables: draft.syllables.filter((s) => s.line_index === index)
       .map(({ text, midi, start_eighth, eighths }) => ({ text, midi, start_eighth, eighths }))
   })) };
@@ -1089,7 +1291,7 @@ function updateDsControls(resetMode = false) {
     field.disabled = !supported;
     if (!supported) field.value = neutral;
   }
-  document.getElementById("ds-pitch-steps").disabled = !profile?.pitch || !natural;
+  document.getElementById("ds-pitch-steps").disabled = !(profile?.pitch && natural) && !profile?.variance;
   document.getElementById("ds-vibrato-depth").disabled = natural;
   document.getElementById("ds-vibrato-rate").disabled = natural;
   if (profile?.available) {
@@ -1151,6 +1353,7 @@ function showDsTake(take) {
   }
   links.append(el("a", { href: take.manifest_url, download: "" }, "Take & settings JSON"));
   media.append(players, links);
+  appendStemMedia(media, row);
   if (take.warnings?.length) media.append(el("ul", { class: "warnings" },
     ...take.warnings.map((w) => el("li", {}, w))));
   dsFreshness();
@@ -1271,6 +1474,9 @@ document.getElementById("diffsinger-form").addEventListener("submit", async (eve
     if (take.input.source_session !== sessionId || take.input.engine !== "diffsinger") {
       throw new Error("The returned take does not match this render request.");
     }
+    validateRenderedHarmonies(take.variations[0], payload.lines
+      .filter((_, index) => payload.line_index === undefined || payload.line_index === index)
+      .flatMap((line) => line.harmonies));
     if (currentSession?.id === sessionId) {
       dsLastTake = take;
       dsLastSignature = signature;

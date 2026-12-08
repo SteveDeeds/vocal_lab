@@ -31,24 +31,29 @@ def _write_manifest(directory: Path, manifest: dict) -> None:
     temporary.replace(directory / "manifest.json")
 
 
-def _parts(melody: dict) -> list[list[dict]]:
-    parts: list[list[dict]] = []
-    for syl in melody["syllables"]:
-        if not parts or parts[-1][-1]["line_index"] != syl["line_index"]:
-            parts.append([])
-        parts[-1].append(syl)
+def _parts(melody: dict) -> list[tuple[int, list[dict]]]:
+    parts: list[tuple[int, list[dict]]] = []
+    for voice_index, voice in enumerate([melody, *melody.get("harmonies", [])]):
+        current = None
+        for syl in voice["syllables"]:
+            if current is None or current[-1]["line_index"] != syl["line_index"]:
+                current = []
+                parts.append((voice_index, current))
+            current.append(syl)
     return parts
 
 
-def render_vocal(engine: VocalEngine, melody: dict) -> tuple[np.ndarray, float, list[str], list[str]]:
-    """Keep global rests while rendering one lyric line at a time."""
+def render_vocal(engine: VocalEngine, melody: dict) -> tuple[np.ndarray, float, list[str], list[str], list[np.ndarray]]:
+    """Render each part once, retaining aligned stems and their combined vocal."""
     preroll = 0.6
     duration = total_vocal_duration(melody)
     out = np.zeros(round((duration + preroll + 1.0) * TARGET_SR), dtype=np.float32)
+    stems = [np.zeros_like(out) for _ in [melody, *melody.get("harmonies", [])]]
     messages: list[str] = []
     errors: list[str] = []
-    for part in _parts(melody):
+    for voice_index, part in _parts(melody):
         local = copy.deepcopy(melody)
+        local.pop("harmonies", None)
         base = part[0]["start_eighth"]
         local["syllables"] = [{**s, "start_eighth": s["start_eighth"] - base} for s in part]
         result = engine.render(local)
@@ -63,10 +68,11 @@ def render_vocal(engine: VocalEngine, melody: dict) -> tuple[np.ndarray, float, 
                   round((preroll + (part[-1]["start_eighth"] + part[-1]["eighths"]) * melody["eighth_note_s"]) * TARGET_SR))
         if end > start:
             out[start:end] += audio[:end - start]
+            stems[voice_index][start:end] += audio[:end - start]
         messages.extend(f"Line {part[0]['line_index'] + 1}: {note}" for note in result.notes)
         if result.status != "ok":
             errors.append(result.error or f"{engine.key} returned {result.status}.")
-    return out, preroll, list(dict.fromkeys(messages)), list(dict.fromkeys(errors))
+    return out, preroll, list(dict.fromkeys(messages)), list(dict.fromkeys(errors)), stems
 
 
 def _new_session(parsed: dict, request_data: dict, status: str) -> tuple[Path, dict]:
@@ -99,6 +105,7 @@ def _variation_row(variation: dict) -> dict:
                tonality=melody["tonality"],
                syllables=melody["syllables"], chords=melody["chords"],
                tempo_bpm=melody["tempo_bpm"], pickup_eighths=melody["pickup_eighths"])
+    row["harmonies"] = melody.get("harmonies", [])
     return row
 
 
@@ -149,7 +156,7 @@ def render_session(parsed: dict, variations: list[dict], request_data: dict) -> 
                 raise RuntimeError(load_error)
             melody["output_dir"] = str(folder)
             render_start = time.perf_counter()
-            vocal, onset, notes, errors = render_vocal(engine, melody)
+            vocal, onset, notes, errors, stems = render_vocal(engine, melody)
             row["render_time_s"] = time.perf_counter() - render_start
             audio, loudness = normalize_lufs(vocal, TARGET_SR)
             shift = round((onset - 0.15) * TARGET_SR)
@@ -158,6 +165,16 @@ def render_session(parsed: dict, variations: list[dict], request_data: dict) -> 
             for kind, samples in (("dry", dry), ("mix", mixed)):
                 path = folder / f"{kind}.wav"
                 sf.write(str(path), samples, TARGET_SR, subtype="PCM_16")
+                row["files"][kind] = _url(path)
+            # Share the combined vocal's gain so the stems retain their mix balance.
+            peak = float(np.max(np.abs(vocal)))
+            stem_gain = float(np.max(np.abs(audio))) / peak if peak else 1.0
+            for index, stem in enumerate(stems):
+                samples = stem * stem_gain
+                samples = samples[shift:] if shift >= 0 else np.pad(samples, (-shift, 0))
+                kind = "dry_melody" if index == 0 else f"dry_harmony_{index}"
+                path = folder / f"{kind}.wav"
+                sf.write(str(path), samples, TARGET_SR, subtype="FLOAT")
                 row["files"][kind] = _url(path)
             row.update(status="fallback" if errors else "ok", error="; ".join(errors) or None,
                        notes=notes, loudness={"dry": loudness, "mix": mix_loudness},

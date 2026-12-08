@@ -17,7 +17,7 @@ try {
     & $python -c "from engines.engine_phonon_tts import create; engine = create(); engine.load(); print('Piper loaded successfully.')"
     if ($LASTEXITCODE -ne 0) { throw "Piper could not load its voice." }
 
-    Write-Host 'Setup complete. Start the app: .\.venv\Scripts\python.exe app_server.py'
+    Write-Host 'Setup complete. Start the app: .\start.ps1'
 }
 finally {
     Pop-Location

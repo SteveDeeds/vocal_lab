@@ -339,6 +339,24 @@ def build_custom_variation(source: dict, edits: list, vocal_octave: str) -> tupl
             "description": f"User-edited copy of {source['name']}.", "lines": lines, "melody": melody}, warnings
 
 
+def build_harmonies(notes: list[dict], parts: list) -> list[dict]:
+    """Derive harmony lyrics and timing from validated melody notes, accepting only pitches."""
+    if not isinstance(parts, list):
+        raise ValueError("Harmony parts must be a list.")
+    harmonies = []
+    for part in parts:
+        if (not isinstance(part, dict) or part.get("name") not in ("Harmony above", "Harmony below")
+                or not isinstance(part.get("pitches"), list) or len(part["pitches"]) != len(notes)
+                or any(type(pitch) is not int or not 0 <= pitch <= 127 for pitch in part["pitches"])):
+            raise ValueError("Each harmony needs a name and one MIDI pitch (0-127) per melody note.")
+        harmonies.append({
+            "name": part["name"], "pitches": list(part["pitches"]),
+            "syllables": [{**note, "midi": pitch, "note": note_name(pitch)}
+                          for note, pitch in zip(notes, part["pitches"])],
+        })
+    return harmonies
+
+
 def build_song_render(manifest: dict, drafts: list, line_index: int | None = None) -> tuple[dict, list[str]]:
     """Assemble independently edited lines on a shared bar grid, retaining pickups."""
     count = len(manifest["variations"][0]["lines"])
@@ -346,7 +364,7 @@ def build_song_render(manifest: dict, drafts: list, line_index: int | None = Non
         raise ValueError("Provide one edited draft for each song line.")
     if line_index is not None and (type(line_index) is not int or not 0 <= line_index < count):
         raise ValueError("Choose a valid line to render.")
-    notes, chords, lines, warnings = [], [], [], []
+    notes, chords, lines, warnings, harmonies = [], [], [], [], []
     cursor = None
     for index in range(count):
         if line_index is not None and index != line_index:
@@ -388,7 +406,9 @@ def build_song_render(manifest: dict, drafts: list, line_index: int | None = Non
                 line["end_eighth"], chord["start_eighth"] + chord["eighths"])
             if b > a:
                 chords.append({**chord, "start_eighth": a + shift, "eighths": b - a})
-        notes.extend({**s, "start_eighth": s["start_eighth"] + shift} for s in part)
+        shifted = [{**s, "start_eighth": s["start_eighth"] + shift} for s in part]
+        harmonies.extend(build_harmonies(shifted, draft.get("harmonies", [])))
+        notes.extend(shifted)
         cursor = line["end_eighth"] + shift
         lines.append({**line, "start_eighth": bar_start, "end_eighth": cursor})
     for index, note in enumerate(notes):
@@ -399,7 +419,7 @@ def build_song_render(manifest: dict, drafts: list, line_index: int | None = Non
         "title": title, "lyric_line": "\n".join(l["lyrics"] for l in lines),
         "tempo_bpm": manifest["input"]["bpm"], "eighth_note_s": 30 / manifest["input"]["bpm"],
         "time_signature": "4/4", "tonality": copy.deepcopy(manifest["tonality"]),
-        "pickup_eighths": pickup, "syllables": notes, "chords": chords,
+        "pickup_eighths": pickup, "syllables": notes, "chords": chords, "harmonies": harmonies,
         "accompaniment": {"lead_in_eighths": 8 - pickup if pickup else 8,
                           "tail_s": 1.2, "click_every_eighths": 2},
     }

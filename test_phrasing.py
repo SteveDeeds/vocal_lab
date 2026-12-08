@@ -9,18 +9,20 @@ import unittest
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import mido
 import numpy as np
+import soundfile as sf
 import setup_voicebanks
 
 from app_server import app, render_lock
 from engines.common import ROOT, load_melody
 from engines.score_export import export_midi, export_musicxml
-from generator import build_custom_variation, build_song_render, generate_variations
+from generator import build_custom_variation, build_harmonies, build_song_render, generate_variations
 from parser import DEFAULT_CHORDS, DEFAULT_LYRICS, parse_chord, parse_inputs
-from session_render import render_session
+from session_render import render_session, render_vocal
 
 
 class ParserTests(unittest.TestCase):
@@ -336,6 +338,7 @@ class ApiTests(unittest.TestCase):
         payload = {**self.payload, "lyrics": "sun", "chords": "C"}
         vocal = (np.sin(np.arange(44100 * 5) * 2 * np.pi * 220 / 44100).astype(np.float32) * .1,
                  0.6, [], [])
+        vocal = (*vocal, [vocal[0]])
         effects = [RuntimeError("injected first variation failure")] + [vocal] * 4
         with tempfile.TemporaryDirectory(dir=ROOT / "output", prefix="_test_") as tmp:
             with (patch("session_render.OUTPUT_DIR", Path(tmp)),
@@ -411,6 +414,8 @@ class ApiTests(unittest.TestCase):
                                      "line_index": index, "syllables": [
                                          {k: s[k] for k in ("text", "midi", "start_eighth", "eighths")}
                                          for s in source["syllables"]]}
+                            draft["harmonies"] = [{"name": "Harmony above", "pitches": [
+                                s["midi"] + 3 for s in source["syllables"] if s["line_index"] == index]}]
                             response = self.client.post(route, json=draft)
                             self.assertEqual(response.status_code, 200, response.json)
                             _, variations, inputs = render.call_args.args
@@ -428,6 +433,12 @@ class ApiTests(unittest.TestCase):
                             self.assertEqual(melody["lyric_line"], source["lines"][index]["lyrics"])
                             self.assertEqual(inputs["line_index"], index)
                             self.assertEqual(len(variations[0]["lines"]), 1)
+                            harmony = melody["harmonies"][0]
+                            self.assertEqual(harmony["pitches"], draft["harmonies"][0]["pitches"])
+                            self.assertEqual([s["start_eighth"] for s in harmony["syllables"]],
+                                             [s["start_eighth"] for s in melody["syllables"]])
+                self.assertEqual(self.client.post(route, json={**draft, "harmonies": [
+                    {"name": "Harmony above", "pitches": [128]}]}).status_code, 400)
                 for index in (-1, 4, True, "1"):
                     self.assertEqual(self.client.post(route, json={**draft, "line_index": index}).status_code, 400)
                 # Valid song-wide timing must still be rejected if it escapes the selected line.
@@ -440,6 +451,137 @@ class ApiTests(unittest.TestCase):
                     **draft, "source_id": source["id"], "line_index": 0, "syllables": edits
                 }).status_code, 400)
             self.assertEqual(path.read_text(encoding="utf-8"), original)
+
+
+class HarmonyTests(unittest.TestCase):
+    def test_harmonies_derive_timing_and_words_and_validate_pitches(self):
+        source = generate_variations(parse_inputs("we sing tonight", "C"))[0]["melody"]
+        notes = source["syllables"]
+        pitches = [s["midi"] + 4 for s in notes]
+        harmony = build_harmonies(notes, [{"name": "Harmony above", "pitches": pitches}])[0]
+        for original, note, pitch in zip(notes, harmony["syllables"], pitches):
+            self.assertEqual(note["midi"], pitch)
+            for key in ("text", "start_eighth", "eighths", "phonemes"):
+                if key in original:
+                    self.assertEqual(note[key], original[key])
+        for parts in (None, {}, [{"name": "wrong", "pitches": pitches}],
+                      [{"name": "Harmony above", "pitches": pitches[:-1]}],
+                      *([{"name": "Harmony above", "pitches": [bad] * len(notes)}]
+                        for bad in (-1, 128, True, 60.5))):
+            with self.assertRaises(ValueError):
+                build_harmonies(notes, parts)
+
+    def test_song_assembly_and_exports_preserve_line_harmony_alignment(self):
+        parsed = parse_inputs("we sing tonight\nwe are alone", "C\nEm")
+        variations = generate_variations(parsed)
+        manifest = {"input": {"bpm": 95, "vocal_octave": "tenor"}, "tonality": parsed["tonality"],
+                    "variations": [{**v, **v["melody"]} for v in variations]}
+        drafts = []
+        for index, source in enumerate(manifest["variations"][:2]):
+            notes = [s for s in source["syllables"] if s["line_index"] == index]
+            drafts.append({"source_id": source["id"], "syllables": notes, "harmonies": [
+                {"name": "Harmony below", "pitches": [s["midi"] - 3 for s in notes]}]})
+        variation, _ = build_song_render(manifest, drafts)
+        melody = variation["melody"]
+        self.assertEqual(len(melody["harmonies"]), 2)
+        for index, harmony in enumerate(melody["harmonies"]):
+            notes = [s for s in melody["syllables"] if s["line_index"] == index]
+            self.assertEqual([(s["start_eighth"], s["eighths"], s["text"]) for s in harmony["syllables"]],
+                             [(s["start_eighth"], s["eighths"], s["text"]) for s in notes])
+        with tempfile.TemporaryDirectory() as tmp:
+            xml = ET.parse(export_musicxml(melody, Path(tmp) / "score.musicxml"))
+            self.assertEqual(len(xml.findall("part")), 3)
+            midi = mido.MidiFile(export_midi(melody, Path(tmp) / "score.mid"))
+            for index, harmony in enumerate(melody["harmonies"], 2):
+                actual = [msg.note for msg in midi.tracks[index] if msg.type == "note_on"]
+                self.assertEqual(actual, harmony["pitches"])
+            self.assertEqual(len(midi.tracks), 5)
+        single, _ = build_song_render(manifest, drafts, 1)
+        self.assertEqual(len(single["melody"]["harmonies"]), 1)
+        self.assertEqual(single["melody"]["harmonies"][0]["syllables"][0]["start_eighth"],
+                         single["melody"]["syllables"][0]["start_eighth"])
+
+    def test_vocal_render_synthesizes_parts_separately_and_mixes_in_sync(self):
+        melody = generate_variations(parse_inputs("sun", "C"))[0]["melody"]
+        melody["harmonies"] = build_harmonies(melody["syllables"], [
+            {"name": "Harmony above", "pitches": [72]},
+            {"name": "Harmony below", "pitches": [48]},
+        ])
+        calls = []
+
+        def sing(score):
+            calls.append(score)
+            return SimpleNamespace(audio=np.ones(44100, dtype=np.float32) * 0.1, sample_rate=44100,
+                                   onset_offset_s=0, notes=[], status="ok")
+
+        audio, onset, _, errors, stems = render_vocal(SimpleNamespace(key="test", render=sing), melody)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual([s["syllables"][0]["midi"] for s in calls],
+                         [melody["syllables"][0]["midi"], 72, 48])
+        self.assertTrue(all(score["syllables"][0]["start_eighth"] == 0 for score in calls))
+        start = round((onset + melody["syllables"][0]["start_eighth"] * melody["eighth_note_s"]) * 44100)
+        self.assertAlmostEqual(float(audio[start + 100]), 0.3, places=5)
+        self.assertEqual(len(stems), 3)
+        for stem in stems:
+            self.assertEqual(stem.shape, audio.shape)
+            self.assertAlmostEqual(float(stem[start + 100]), 0.1, places=5)
+        np.testing.assert_allclose(sum(stems), audio)
+        self.assertEqual(errors, [])
+
+    def test_render_saves_aligned_dry_stems_without_extra_synthesis(self):
+        parsed = parse_inputs("sun\nmoon", "C\nG")
+        for harmony_count in (0, 2):
+            with self.subTest(harmony_count=harmony_count):
+                variation = generate_variations(parsed)[0]
+                melody = variation["melody"]
+                last_line = [s for s in melody["syllables"] if s["line_index"] == 1]
+                melody["harmonies"] = build_harmonies(last_line, [
+                    {"name": "Harmony above", "pitches": [72] * len(last_line)},
+                    {"name": "Harmony below", "pitches": [48] * len(last_line)},
+                ][:harmony_count])
+                calls = []
+
+                def sing(score):
+                    self.assertNotIn("harmonies", score)
+                    calls.append(score)
+                    samples = np.arange(44100 * 2) / 44100
+                    audio = (0.1 * np.sin(2 * np.pi * score["syllables"][0]["midi"] * 5 * samples))
+                    return SimpleNamespace(audio=audio.astype(np.float32), sample_rate=44100,
+                                           onset_offset_s=0.1, notes=[], status="ok")
+
+                engine = SimpleNamespace(key="test", load=lambda: None, render=sing)
+                _, onset, _, _, raw_stems = render_vocal(engine, melody)
+                calls.clear()
+                with tempfile.TemporaryDirectory(dir=ROOT / "output", prefix="_test_") as tmp:
+                    with (patch("session_render.OUTPUT_DIR", Path(tmp)),
+                          patch("engines.engine_phonon_tts.PiperEngine.load"),
+                          patch("engines.engine_phonon_tts.PiperEngine.render", side_effect=sing)):
+                        manifest = render_session(parsed, [variation], {"engine": "piper_tts"})
+                    self.assertEqual(manifest["status"], "ok")
+                    self.assertEqual(len(calls), 2 + harmony_count)
+                    row = manifest["variations"][0]
+                    keys = ["dry_melody", *(f"dry_harmony_{i + 1}" for i in range(harmony_count))]
+                    self.assertEqual({key for key in row["files"] if key.startswith("dry_")}, set(keys))
+                    dry, sr = sf.read(ROOT / row["files"]["dry"].lstrip("/"), dtype="float32")
+                    shift = round((onset - 0.15) * 44100)
+                    exported = []
+                    for index, key in enumerate(keys):
+                        path = ROOT / row["files"][key].lstrip("/")
+                        stem, stem_sr = sf.read(path, dtype="float32")
+                        self.assertEqual(stem_sr, sr)
+                        self.assertEqual(stem.shape, dry.shape)
+                        self.assertEqual(sf.info(path).subtype, "FLOAT")
+                        self.assertGreater(float(np.max(np.abs(stem))), 0)
+                        np.testing.assert_array_equal(np.flatnonzero(stem),
+                                                      np.flatnonzero(raw_stems[index][shift:]))
+                        exported.append(stem)
+                    np.testing.assert_allclose(sum(exported), dry, atol=1 / 32768 + 1e-7)
+                    if harmony_count:
+                        first_harmony = np.flatnonzero(raw_stems[1])
+                        self.assertGreater(first_harmony[0], np.flatnonzero(raw_stems[0])[0])
+                        self.assertFalse(np.any(exported[1][:first_harmony[0] - shift]))
+                    saved = json.loads((Path(tmp) / manifest["id"] / "manifest.json").read_text())
+                    self.assertEqual(saved["variations"][0]["files"], row["files"])
 
 
 class DiffSingerTests(unittest.TestCase):
@@ -532,6 +674,231 @@ class DiffSingerTests(unittest.TestCase):
                 _asset(folder, folder, "../outside.onnx")
             with self.assertRaisesRegex(ValueError, "absolute"):
                 register_profile("relative-voice-folder")
+
+    def make_variance_voicebank(self, root, multilingual=False):
+        import yaml
+
+        phones = {p: i for i, p in enumerate(("SP", "aa", "iy", "s", "w", "L", "t", "t0"))}
+        if multilingual:
+            phones = {p if p == "SP" else f"en/{p}": i for p, i in phones.items()}
+        config = {"phonemes": "phones.json", "sample_rate": 44100, "hop_size": 512,
+                  "num_mel_bins": 128, "mel_base": "e", "use_tension_embed": True}
+        if multilingual:
+            config.update(use_lang_id=True, languages="languages.json")
+            (root / "languages.json").write_text('{"en": 2}', encoding="utf-8")
+        vocoder = root / "dsvocoder"
+        vocoder.mkdir()
+        (vocoder / "vocoder.yaml").write_text(yaml.safe_dump({
+            **config, "model": "vocoder.onnx",
+        }), encoding="utf-8")
+        (vocoder / "vocoder.onnx").touch()
+        (root / "phones.json").write_text(json.dumps(phones), encoding="utf-8")
+        (root / "acoustic.onnx").touch()
+        (root / "dsconfig.yaml").write_text(yaml.safe_dump({
+            **config, "acoustic": "acoustic.onnx",
+        }), encoding="utf-8")
+        for offset, (folder, key) in enumerate(
+            (("dsdur", "dur"), ("dspitch", "pitch"), ("dsvariance", "variance")), 1
+        ):
+            base = root / folder
+            base.mkdir()
+            if multilingual:
+                (base / "languages.json").write_text(json.dumps({"en": offset + 2}), encoding="utf-8")
+            (base / "phones.json").write_text(
+                json.dumps({p: i + offset * 10 for p, i in phones.items()}), encoding="utf-8")
+            (base / f"{folder}-linguistic.onnx").touch()
+            (base / f"{key}.onnx").touch()
+            (base / "dsconfig.yaml").write_text(yaml.safe_dump({
+                **config, "linguistic": f"{folder}-linguistic.onnx", key: f"{key}.onnx",
+                "use_expr": True, **{f"predict_{v}": True for v in
+                                    ("energy", "breathiness", "voicing", "tension")},
+            }), encoding="utf-8")
+        (root / "dsdur" / "dsdict-en.yaml").write_text(yaml.safe_dump({
+            "replacements": [{"from": "v", "to": "w"}, {"from": "w", "to": "L"},
+                             {"from": "t", "to": "t0"}],
+        }), encoding="utf-8")
+        return phones
+
+    def test_shared_package_discovery_keeps_assets_inside_singer_or_core(self):
+        import yaml
+        from engines.engine_diffsinger import _asset, profiles, read_profile, register_profile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            voices = Path(tmp) / "voices"
+            package = voices / "JoNah package"
+            singer = package / "Singer"
+            singer.mkdir(parents=True)
+            self.make_variance_voicebank(singer)
+            core = package / "0_CORE"
+            core.mkdir()
+            (singer / "acoustic.onnx").rename(core / "acoustic.onnx")
+            path = singer / "dsconfig.yaml"
+            config = yaml.safe_load(path.read_text(encoding="utf-8"))
+            config["acoustic"] = "../0_CORE/acoustic.onnx"
+            path.write_text(yaml.safe_dump(config), encoding="utf-8")
+            (singer / "character.yaml").write_text("name: JoNah test singer\n", encoding="utf-8")
+            (package / "unrelated.onnx").touch()
+            profile = read_profile(package)
+            self.assertEqual(profile["path"], str(singer.resolve()))
+            self.assertEqual(profile["name"], "JoNah test singer")
+            self.assertEqual(_asset(singer, singer, config["acoustic"]), (core / "acoustic.onnx").resolve())
+            with self.assertRaisesRegex(ValueError, "outside voicebank"):
+                _asset(singer, singer, "../unrelated.onnx")
+            with (patch("engines.engine_diffsinger.VOICE_DIR", voices),
+                  patch("engines.engine_diffsinger.PROFILE_PATH", Path(tmp) / "profiles.json")):
+                self.assertEqual([p["id"] for p in profiles()], [profile["id"]])
+                self.assertTrue(register_profile(str(package))["available"])
+                self.assertEqual(len(profiles()), 1)
+
+    def test_language_profiles_reject_missing_or_invalid_ids(self):
+        from engines.engine_diffsinger import read_profile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_variance_voicebank(root, multilingual=True)
+            self.assertTrue(read_profile(root)["available"])
+            path = root / "dspitch" / "languages.json"
+            for value in ({"en": True}, {"en": -1}, {"en": "2"}, {"fr": 1}):
+                path.write_text(json.dumps(value), encoding="utf-8")
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "language"):
+                    read_profile(root)
+
+    def test_variance_profile_requires_predictions_and_complete_predictor_vocabularies(self):
+        import yaml
+        from engines.engine_diffsinger import read_profile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_variance_voicebank(root)
+            self.assertTrue(read_profile(root)["variance"])
+            path = root / "dsvariance" / "dsconfig.yaml"
+            original = path.read_text(encoding="utf-8")
+            config = yaml.safe_load(original)
+            config["predict_tension"] = False
+            path.write_text(yaml.safe_dump(config), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "every required acoustic control"):
+                read_profile(root)
+            path.write_text(original, encoding="utf-8")
+            vocabulary = root / "dspitch" / "phones.json"
+            vocabulary.write_text('{"SP": 0}', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "dspitch is missing"):
+                read_profile(root)
+
+    def test_predictors_need_english_phones_not_unused_training_tokens(self):
+        from engines.engine_diffsinger import read_profile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            phones = self.make_variance_voicebank(root, multilingual=True)
+            phones.update({"xxx": 100, "ja/a": 101})
+            (root / "phones.json").write_text(json.dumps(phones), encoding="utf-8")
+            (root / "languages.json").write_text('{"en": 2, "ja": 3}', encoding="utf-8")
+            self.assertTrue(read_profile(root)["available"])
+            path = root / "dspitch" / "phones.json"
+            predictor_phones = json.loads(path.read_text(encoding="utf-8"))
+            del predictor_phones["en/t0"]
+            path.write_text(json.dumps(predictor_phones), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "dspitch is missing"):
+                read_profile(root)
+
+    def test_predictor_speakers_match_names_before_using_legacy_order(self):
+        from engines.engine_diffsinger import DiffSingerEngine
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            np.full(256, .25, dtype="<f4").tofile(root / "tiger_fresh.emb")
+            np.full(256, .75, dtype="<f4").tofile(root / "tiger_glam.emb")
+            engine = DiffSingerEngine.__new__(DiffSingerEngine)
+            engine.root = root
+            engine.profile = {"modes": [{"id": "acoustic/tiger_glam"},
+                                        {"id": "acoustic/tiger_fresh"}]}
+            engine.settings = {"mode": "acoustic/tiger_glam"}
+            config = {"speakers": ["tiger_fresh", "tiger_glam"]}
+            embedding = engine._speaker(config, root, 3)["spk_embed"]
+            np.testing.assert_array_equal(embedding, np.full((1, 3, 256), .75))
+            engine.settings["mode"] = "acoustic/legacy_power"
+            engine.profile["modes"][0]["id"] = "acoustic/legacy_power"
+            embedding = engine._speaker(config, root, 3)["spk_embed"]
+            np.testing.assert_array_equal(embedding, np.full((1, 3, 256), .25))
+
+    def test_bank_replacements_predictor_tokens_and_learned_variance_are_used(self):
+        from engines.engine_diffsinger import DiffSingerEngine, VARIANCES, read_profile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vocabulary = self.make_variance_voicebank(root, multilingual=True)
+            feeds = {}
+
+            class Model:
+                def __init__(self, path):
+                    self.name = path.stem
+
+                def get_inputs(self):
+                    if self.name.endswith("-linguistic"):
+                        names = ["tokens", "word_div", "word_dur"] if self.name.startswith("dsdur") else [
+                            "tokens", "ph_dur"]
+                        names.append("languages")
+                    else:
+                        names = {
+                            "dur": ["encoder_out", "x_masks", "ph_midi"],
+                            "pitch": ["encoder_out", "ph_dur", "note_midi", "note_rest", "note_dur",
+                                      "pitch", "expr", "retake", "steps"],
+                            "variance": ["encoder_out", "ph_dur", "pitch", *VARIANCES, "retake", "steps"],
+                            "acoustic": ["tokens", "languages", "durations", "f0", "tension", "gender", "velocity", "steps"],
+                            "vocoder": ["mel", "f0"],
+                        }[self.name]
+                    ints = {"tokens", "word_div", "word_dur", "ph_dur", "ph_midi",
+                            "note_dur", "durations", "steps", "languages"}
+                    bools = {"x_masks", "note_rest", "retake"}
+                    return [SimpleNamespace(name=n, shape=[] if n == "steps" else [1, "n"],
+                                            type="tensor(int64)" if n in ints else
+                                            "tensor(bool)" if n in bools else "tensor(float)")
+                            for n in names]
+
+                def get_outputs(self):
+                    return [SimpleNamespace(name=f"{n}_pred") for n in reversed(VARIANCES)]
+
+                def run(self, _, values):
+                    feeds[self.name] = values
+                    if self.name.endswith("-linguistic"):
+                        count = values["tokens"].shape[1]
+                        return [np.zeros((1, count, 256)), np.zeros((1, count), dtype=bool)]
+                    if self.name == "dur":
+                        return [np.ones_like(values["ph_midi"], dtype=np.float32)]
+                    if self.name == "pitch":
+                        return [np.repeat(values["note_midi"], values["note_dur"][0])[None]]
+                    if self.name == "variance":
+                        return [np.full_like(values["pitch"], .4 if n == "tension" else .1)
+                                for n in reversed(VARIANCES)]
+                    if self.name == "acoustic":
+                        return [np.zeros((*values["f0"].shape, 128))]
+                    return [np.sin(np.arange(values["f0"].size * 512) * .03).astype(np.float32)]
+
+            with patch("engines.engine_diffsinger._session", side_effect=Model):
+                engine = DiffSingerEngine(read_profile(root), {})
+                engine.load()
+                melody = {"eighth_note_s": .25, "syllables": [
+                    {"start_eighth": 0, "eighths": 2, "midi": 60,
+                     "arpabet": ["V", "W", "T", "AA"], "word": "test"},
+                ]}
+                for mode in ("predicted", "score"):
+                    engine.settings["pitch_mode"] = mode
+                    result = engine.render(melody)
+                    self.assertGreater(result.audio.size, 0)
+                    sequence = ["SP", "en/w", "en/L", "en/t0", "en/aa", "SP"]
+                    acoustic_tokens = np.array([[vocabulary[p] for p in sequence]])
+                    np.testing.assert_array_equal(feeds["acoustic"]["tokens"], acoustic_tokens)
+                    np.testing.assert_array_equal(feeds["acoustic"]["languages"], [[0, 2, 2, 2, 2, 0]])
+                    for folder, offset in (("dsdur", 10), ("dspitch", 20), ("dsvariance", 30)):
+                        np.testing.assert_array_equal(
+                            feeds[f"{folder}-linguistic"]["tokens"], acoustic_tokens + offset)
+                        language = offset // 10 + 2
+                        np.testing.assert_array_equal(
+                            feeds[f"{folder}-linguistic"]["languages"],
+                            [[0, language, language, language, language, 0]])
+                    np.testing.assert_allclose(feeds["acoustic"]["tension"], .4)
+                    self.assertEqual(feeds["variance"]["retake"].shape[-1], 4)
+                    self.assertTrue(feeds["variance"]["retake"].all())
 
     def test_render_api_validates_snapshot_and_shares_existing_lock(self):
         profile = {"id": "test-profile", "name": "Test voice", "notice": "Test terms",

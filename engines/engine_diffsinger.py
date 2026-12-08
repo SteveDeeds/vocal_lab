@@ -19,6 +19,8 @@ DEFAULTS = {
     "expression": 1.0, "timbre": 0.0, "velocity": 1.0,
     "vibrato_depth": 20.0, "vibrato_rate": 5.5,
 }
+VARIANCES = ("energy", "breathiness", "voicing", "tension")
+ARPABET = VOWELS | set("B CH D DH F G HH JH K L M N NG P R S SH T TH V W Y Z ZH".split())
 
 
 def _yaml(path: Path) -> dict:
@@ -37,7 +39,11 @@ def _asset(root: Path, base: Path, name: str) -> Path:
     if not isinstance(name, str) or not name:
         raise ValueError(f"Missing model/asset path in {base}.")
     path = (base / name).resolve()
-    if not path.is_relative_to(root.resolve()) or not path.is_file():
+    root = root.resolve()
+    core = root.parent / "0_CORE"
+    # Packaged singers may share weights in 0_CORE, but not arbitrary sibling folders.
+    inside_core = core.is_dir() and core.resolve() == core and path.is_relative_to(core)
+    if not (path.is_relative_to(root) or inside_core) or not path.is_file():
         raise ValueError(f"Missing asset or path outside voicebank: {name}")
     return path
 
@@ -57,22 +63,83 @@ def _phones(root: Path, base: Path, config: dict) -> dict[str, int]:
     return data
 
 
+def _english_replacements(root: Path) -> dict[str, str]:
+    for path in (root / "dsdict-en.yaml", root / "dsdur" / "dsdict-en.yaml"):
+        if not path.is_file():
+            continue
+        replacements = _yaml(path).get("replacements", [])
+        if not isinstance(replacements, list) or any(
+            not isinstance(item, dict) or
+            any(not isinstance(item.get(key), str) or not item[key] or
+                len(item[key].split()) != 1 for key in ("from", "to"))
+            for item in replacements
+        ):
+            raise ValueError("English dictionary replacements must map single phoneme symbols.")
+        return {item["from"]: item["to"] for item in replacements}
+    return {}
+
+
+def _tokens(phones: list[str], vocabulary: dict[str, int]) -> np.ndarray:
+    return np.array([[vocabulary[p] for p in phones]], dtype=np.int64)
+
+
+def _languages(root: Path, base: Path, config: dict, phones: dict[str, int]) -> dict[str, int]:
+    if not config.get("use_lang_id"):
+        return {}
+    path = _asset(root, base, config.get("languages"))
+    languages = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(languages, dict) or not languages or any(
+        not isinstance(k, str) or not k or type(v) is not int or v < 0
+        for k, v in languages.items()
+    ):
+        raise ValueError("Invalid DiffSinger language-ID vocabulary.")
+    missing = {p.split("/", 1)[0] for p in phones if "/" in p} - languages.keys()
+    if missing:
+        raise ValueError("Missing language IDs for phoneme prefixes: " + ", ".join(sorted(missing)))
+    return languages
+
+
+def _language_inputs(phones: list[str], languages: dict[str, int]) -> dict:
+    if not languages:
+        return {}
+    return {"languages": np.array([
+        [languages[p.split("/", 1)[0]] if "/" in p else 0 for p in phones]
+    ], dtype=np.int64)}
+
+
+def _profile_paths(folder: Path) -> list[Path]:
+    if (folder / "dsconfig.yaml").is_file():
+        return [folder]
+    return [p.parent for p in folder.glob("*/character.yaml")
+            if (p.parent / "dsconfig.yaml").is_file()]
+
+
 def _profile_id(path: Path) -> str:
     return hashlib.sha256(os.path.normcase(str(path.resolve())).encode()).hexdigest()[:16]
 
 
 def read_profile(path: Path) -> dict:
     path = path.resolve()
+    candidates = _profile_paths(path)
+    if len(candidates) != 1:
+        raise ValueError("Choose one voicebank folder containing dsconfig.yaml, or a package with one singer.")
+    path = candidates[0].resolve()
     config = _yaml(path / "dsconfig.yaml")
     _asset(path, path, config.get("acoustic"))
     phones = _phones(path, path, config)
+    _languages(path, path, config, phones)
     if "SP" not in phones or not all(p in phones or f"en/{p}" in phones for p in ("aa", "iy", "s")):
         raise ValueError("This tab requires an English ARPABET-compatible DiffSinger voicebank.")
-    unsupported = [name for name in ("energy", "breathiness", "tension", "voicing")
-                   if config.get(f"use_{name}_embed")]
-    if unsupported:
-        raise ValueError("This voicebank requires variance prediction not supported by this adapter: "
-                         + ", ".join(unsupported))
+    replacements = _english_replacements(path)
+    if any(phone not in phones and f"en/{phone}" not in phones for phone in replacements.values()):
+        raise ValueError("English dictionary replacements reference unsupported phonemes.")
+    english_phones = {"SP"} | {
+        p for p in phones if p.startswith("en/") or p.upper() in ARPABET
+    } | {p if p in phones else f"en/{p}" for p in replacements.values()}
+    required_variances = [name for name in VARIANCES if config.get(f"use_{name}_embed")]
+    if required_variances and not (path / "dsvariance" / "dsconfig.yaml").is_file():
+        raise ValueError("This voicebank requires a dsvariance predictor for: "
+                         + ", ".join(required_variances))
     vocoder = _yaml(path / "dsvocoder" / "vocoder.yaml")
     _asset(path, path / "dsvocoder", vocoder.get("model"))
     for key in ("sample_rate", "hop_size", "num_mel_bins"):
@@ -85,6 +152,9 @@ def read_profile(path: Path) -> dict:
         if key in config and key in vocoder and str(config[key]) != str(vocoder[key]):
             raise ValueError(f"Acoustic/vocoder {key} mismatch.")
     character = _yaml(path / "character.yaml") if (path / "character.yaml").is_file() else {}
+    character_name = character.get("name", path.name)
+    if not isinstance(character_name, str) or not character_name.strip():
+        raise ValueError("Invalid voicebank character name.")
     colors = {s.get("suffix"): s.get("color") for s in character.get("subbanks", [])}
     speakers = config.get("speakers") or []
     if not isinstance(speakers, list) or not all(isinstance(s, str) for s in speakers):
@@ -99,21 +169,26 @@ def read_profile(path: Path) -> dict:
         modes = [{"id": "", "name": "Default voice"}]
     has_pitch = (path / "dspitch" / "dsconfig.yaml").is_file()
     has_duration = (path / "dsdur" / "dsconfig.yaml").is_file()
-    for folder, model in (("dspitch", "pitch"), ("dsdur", "dur")):
+    predictors = [("dspitch", "pitch"), ("dsdur", "dur")]
+    if required_variances:
+        predictors.append(("dsvariance", "variance"))
+    for folder, model in predictors:
         if (path / folder / "dsconfig.yaml").is_file():
             sub = _yaml(path / folder / "dsconfig.yaml")
             for key in ("linguistic", model):
                 _asset(path, path / folder, sub.get(key))
-            if _phones(path, path / folder, sub) != phones:
-                raise ValueError(f"{folder} uses a different phoneme vocabulary.")
-            if sub.get("use_lang_id") or sub.get("speakers") and len(sub["speakers"]) != len(speakers):
-                raise ValueError(f"Unsupported language/speaker layout in {folder}.")
+            sub_phones = _phones(path, path / folder, sub)
+            if not english_phones <= sub_phones.keys():
+                raise ValueError(f"{folder} is missing voicebank phonemes.")
+            _languages(path, path / folder, sub, sub_phones)
+            if model == "variance" and any(not sub.get(f"predict_{name}") for name in required_variances):
+                raise ValueError("The variance predictor does not predict every required acoustic control.")
+            if sub.get("speakers") and len(sub["speakers"]) != len(speakers):
+                raise ValueError(f"Unsupported speaker layout in {folder}.")
             if sub.get("sample_rate", vocoder["sample_rate"]) != vocoder["sample_rate"] or sub.get(
                 "hop_size", vocoder["hop_size"]
             ) != vocoder["hop_size"]:
                 raise ValueError(f"{folder} timing does not match the vocoder.")
-    if config.get("use_lang_id"):
-        raise ValueError("Separate language-ID models are not supported by this adapter yet.")
     limits = config.get("augmentation_args", {})
     timbre = limits.get("random_pitch_shifting", {}).get("range", [-5, 5])
     velocity = limits.get("random_time_stretching", {}).get("range", [0.5, 2])
@@ -123,14 +198,18 @@ def read_profile(path: Path) -> dict:
                 bounds[0] >= bounds[1]):
             raise ValueError(f"Invalid {name} training range.")
     readme = path / "readme.txt"
+    if not readme.is_file():
+        readme = path / "TOS.txt"
+    if not readme.is_file():
+        readme = path / "extra" / "LICENSE.md"
     notice = ("Voicebank and vocoder have separate licences. Read the included terms before publishing. "
               "Only load models from creators you trust.")
-    vocoder_license = path / "__license" / "LICENSE_vocoder.txt"
-    if vocoder_license.is_file() and "NonCommercial" in vocoder_license.read_text(encoding="utf-8-sig"):
+    vocoder_licenses = (path / "__license" / "LICENSE_vocoder.txt", path / "dsvocoder" / "NOTICE.txt")
+    if any(p.is_file() and "NonCommercial" in p.read_text(encoding="utf-8-sig") for p in vocoder_licenses):
         notice += " The bundled vocoder is labelled NonCommercial; do not assume commercial clearance."
     return {
-        "id": _profile_id(path), "name": path.name, "path": str(path), "available": True,
-        "modes": modes, "pitch": has_pitch, "duration": has_duration,
+        "id": _profile_id(path), "name": character_name, "path": str(path), "available": True,
+        "modes": modes, "pitch": has_pitch, "duration": has_duration, "variance": bool(required_variances),
         "expression": has_pitch and bool(_yaml(path / "dspitch" / "dsconfig.yaml").get("use_expr")),
         "timbre": bool(config.get("use_key_shift_embed")), "velocity": bool(config.get("use_speed_embed")),
         "velocity_range": [max(0.5, velocity[0]), min(2, velocity[1])],
@@ -142,7 +221,9 @@ def read_profile(path: Path) -> dict:
 def profiles() -> list[dict]:
     paths = []
     if VOICE_DIR.is_dir():
-        paths.extend(p.parent for p in VOICE_DIR.glob("*/dsconfig.yaml"))
+        for folder in VOICE_DIR.iterdir():
+            if folder.is_dir():
+                paths.extend(_profile_paths(folder))
     if PROFILE_PATH.is_file():
         saved = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
         if not isinstance(saved, list) or not all(isinstance(p, str) for p in saved):
@@ -279,18 +360,23 @@ class DiffSingerEngine(VocalEngine):
         self.config = _yaml(self.root / "dsconfig.yaml")
         self.vocoder_config = _yaml(self.root / "dsvocoder" / "vocoder.yaml")
         self.phones = _phones(self.root, self.root, self.config)
+        self.languages = _languages(self.root, self.root, self.config, self.phones)
+        self.replacements = _english_replacements(self.root)
         self.sr = self.vocoder_config["sample_rate"]
         self.hop = self.vocoder_config["hop_size"]
         self.acoustic = _session(_asset(self.root, self.root, self.config["acoustic"]))
         self.vocoder = _session(_asset(self.root, self.root / "dsvocoder", self.vocoder_config["model"]))
         self.predictors = {}
-        for folder, key in (("dsdur", "dur"), ("dspitch", "pitch")):
-            if not self.profile["duration" if key == "dur" else "pitch"]:
+        for folder, key, flag in (("dsdur", "dur", "duration"), ("dspitch", "pitch", "pitch"),
+                                  ("dsvariance", "variance", "variance")):
+            if not self.profile.get(flag):
                 continue
             config = _yaml(self.root / folder / "dsconfig.yaml")
+            phones = _phones(self.root, self.root / folder, config)
             self.predictors[key] = (config,
                 _session(_asset(self.root, self.root / folder, config["linguistic"])),
-                _session(_asset(self.root, self.root / folder, config[key])))
+                _session(_asset(self.root, self.root / folder, config[key])),
+                phones, _languages(self.root, self.root / folder, config, phones))
         self.embedding = None
         if self.settings["mode"]:
             self.embedding = np.fromfile(
@@ -303,6 +389,10 @@ class DiffSingerEngine(VocalEngine):
         if not speakers:
             return {}
         index = [m["id"] for m in self.profile["modes"]].index(self.settings["mode"])
+        matches = [i for i, speaker in enumerate(speakers)
+                   if Path(speaker).name == Path(self.settings["mode"]).name]
+        if len(matches) == 1:
+            index = matches[0]
         embedding = np.fromfile(_asset(self.root, base, speakers[index] + ".emb"), dtype="<f4")
         if embedding.size != 256 or not np.isfinite(embedding).all():
             raise ValueError("Invalid predictor speaker embedding.")
@@ -320,7 +410,7 @@ class DiffSingerEngine(VocalEngine):
                 groups.append((["SP"], start - cursor, note["midi"], True))
             phones = []
             for phone in note["arpabet"]:
-                key = phone.lower()
+                key = self.replacements.get(phone.lower(), phone.lower())
                 if key not in self.phones:
                     key = "en/" + key
                 if key not in self.phones:
@@ -331,7 +421,8 @@ class DiffSingerEngine(VocalEngine):
             groups.append((phones, end - start, note["midi"], False))
             cursor = end
         groups.append((["SP"], tail, groups[-1][2], True))
-        tokens = np.array([[self.phones[p] for g in groups for p in g[0]]], dtype=np.int64)
+        phone_sequence = [p for g in groups for p in g[0]]
+        tokens = _tokens(phone_sequence, self.phones)
         divisions = np.array([[len(g[0]) for g in groups]], dtype=np.int64)
         lengths = np.array([[g[1] for g in groups]], dtype=np.int64)
         frames = int(lengths.sum())
@@ -339,8 +430,10 @@ class DiffSingerEngine(VocalEngine):
         weights = np.array([4.0 if p.split("/")[-1].upper() in VOWELS else 1.0
                             for g in groups for p in g[0]])
         if "dur" in self.predictors:
-            config, linguistic, model = self.predictors["dur"]
-            encoded = _run(linguistic, {"tokens": tokens, "word_div": divisions, "word_dur": lengths})
+            config, linguistic, model, vocabulary, languages = self.predictors["dur"]
+            encoded = _run(linguistic, {"tokens": _tokens(phone_sequence, vocabulary),
+                                      "word_div": divisions, "word_dur": lengths,
+                                      **_language_inputs(phone_sequence, languages)})
             weights = _run(model, {"encoder_out": encoded[0], "x_masks": encoded[1], "ph_midi": ph_midi,
                                   **self._speaker(config, self.root / "dsdur", tokens.size)})[0].reshape(-1)
         durations = []
@@ -353,9 +446,10 @@ class DiffSingerEngine(VocalEngine):
         midi = np.repeat([g[2] for g in groups], lengths[0]).astype(np.float32)
         rests = np.repeat([g[3] for g in groups], lengths[0])
         if self.settings["pitch_mode"] == "predicted":
-            config, linguistic, model = self.predictors["pitch"]
-            encoded = _run(linguistic, {"tokens": tokens, "ph_dur": durations,
-                                      "word_div": divisions, "word_dur": lengths})
+            config, linguistic, model, vocabulary, languages = self.predictors["pitch"]
+            encoded = _run(linguistic, {"tokens": _tokens(phone_sequence, vocabulary), "ph_dur": durations,
+                                      "word_div": divisions, "word_dur": lengths,
+                                      **_language_inputs(phone_sequence, languages)})
             midi = _run(model, {
                 "encoder_out": encoded[0], "x_masks": encoded[1], "ph_dur": durations,
                 "note_midi": np.array([[g[2] for g in groups]], dtype=np.float32),
@@ -377,6 +471,31 @@ class DiffSingerEngine(VocalEngine):
                 offset += length
         if len(midi) != frames or not np.isfinite(midi).all():
             raise ValueError("Pitch predictor returned invalid pitch data.")
+        variance_values = {}
+        if "variance" in self.predictors:
+            config, linguistic, model, vocabulary, languages = self.predictors["variance"]
+            encoded = _run(linguistic, {
+                "tokens": _tokens(phone_sequence, vocabulary), "ph_dur": durations,
+                "word_div": divisions, "word_dur": lengths,
+                **_language_inputs(phone_sequence, languages),
+            })
+            predicted = [name for name in VARIANCES if config.get(f"predict_{name}")]
+            outputs = _run(model, {
+                "encoder_out": encoded[0], "x_masks": encoded[1], "ph_dur": durations,
+                "pitch": midi[None],
+                **{name: np.zeros((1, frames), dtype=np.float32) for name in predicted},
+                "retake": np.ones((1, frames, len(predicted)), dtype=bool),
+                **self._speaker(config, self.root / "dsvariance", frames),
+                **_sampling(config, self.settings["pitch_steps"], model),
+            })
+            by_name = {spec.name: value for spec, value in zip(model.get_outputs(), outputs)}
+            for name in VARIANCES:
+                if not self.config.get(f"use_{name}_embed"):
+                    continue
+                value = by_name.get(f"{name}_pred")
+                if value is None or value.shape != (1, frames) or not np.isfinite(value).all():
+                    raise ValueError(f"Variance predictor returned invalid {name} data.")
+                variance_values[name] = value
         f0 = (440 * 2 ** ((np.clip(midi, 0, 127) - 69) / 12)).astype(np.float32)
         f0[rests] = 0
         timbre = self.settings["timbre"]
@@ -385,6 +504,8 @@ class DiffSingerEngine(VocalEngine):
             "tokens": tokens, "durations": durations, "f0": f0[None],
             "gender": np.full((1, frames), timbre * (high if timbre >= 0 else abs(low))),
             "velocity": np.full((1, frames), self.settings["velocity"]),
+            **_language_inputs(phone_sequence, self.languages),
+            **variance_values,
             **_sampling(self.config, self.settings["steps"], self.acoustic),
         }
         if self.embedding is not None:

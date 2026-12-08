@@ -9,11 +9,16 @@ also locally on CPU. The benchmark renders the Piper reference line in
 
 ```powershell
 .\setup.ps1                                      # creates .venv, installs dependencies, downloads Piper
-.\.venv\Scripts\python.exe app_server.py            # open http://127.0.0.1:8766/
+.\start.ps1                                      # open http://127.0.0.1:8766/
 ```
 
 Install 64-bit Python 3.12 (with the `py` launcher) first. If PowerShell blocks the script,
 run `powershell -ExecutionPolicy Bypass -File .\setup.ps1` for that invocation.
+Start the app with `.\start.ps1` (or `powershell -ExecutionPolicy Bypass -File .\start.ps1`
+if scripts are blocked). Keep that PowerShell window open; press **Ctrl+C** there to stop
+the server. The script uses the existing virtual environment, works from any current
+directory when invoked by its path, and does not reinstall dependencies.
+Use `.\start.ps1 -Port 8767` to choose another port; an occupied port is rejected.
 Setup is safe to re-run: it reuses `.venv`, skips existing voice files, and checks that
 Piper can load. Only the Ryan medium English voice (about 63 MB, plus its small JSON
 configuration) is downloaded to `models/piper/`; no other voice models or GPU runtime
@@ -60,13 +65,41 @@ The engine benchmark and reference tools remain collapsed below the input form.
   Keyboard: arrow keys move the focused note; Shift + Left/Right changes its length.
   Edited pitches may leave the scale; the blue/green guides show the harmonic context.
   Start times in the inspector are relative to the beginning of the displayed line.
+- **Add harmony above** / **Add harmony below** adds a part to the working line at
+  the nearest strictly higher/lower chord tone at each melody note's onset (including
+  seventh/extended chord tones). Melody and all harmony parts appear together on the
+  same piano roll, each in its own color with a matching legend. Click any note to
+  edit its part directly; **Selected part** follows your selection. Unison notes
+  share the pitch row in separate clickable lanes, so no part hides another.
+  Selection outlines the note without changing its part color.
+  Harmony pitches can then move freely, including outside the chord, scale,
+  or melody's vocal range; drag vertically, use Up/Down, or the Pitch field.
+  Harmony lyrics, starts, and lengths always follow melody edits. Remove a selected
+  part with **Remove harmony**. Generating new phrasing clears that line's harmonies.
+  All parts play together in the instrumental preview and both Piper and DiffSinger
+  vocal renders, and are included in JSON backups, MIDI tracks, and MusicXML parts.
+  Vocal synthesis still depends on the selected voice's usable pitch range.
 - **Play displayed notes** plays exactly the displayed line and gray next-bar preview,
   with flute-like melody and sustained organ chords, locally using Web Audio without
   count-in. Notes and chords at the preview's end are clipped to the displayed interval.
   Stop, switch lines, edit a note, generate a line, or leave the page to stop playback.
+- Enable **Clave click** beside the preview controls for a wooden 4/4 metronome:
+  a higher tick on beat 1 and lower tocks on beats 2-4, synced to the bar grid
+  (including pickups and the gray next-bar preview). It is off by default and affects
+  only the instrumental preview, not vocal renders or downloads. Changing the option
+  stops playback; press **Play displayed notes** to hear the new setting.
 - Choose **Render vocals** to sing only the working line with Piper, using its current
   notes and syllables. This provides **Vocal + Chords** and **Dry Vocal** players plus
   WAV/MIDI/MusicXML/JSON downloads. Vocal recordings do not include the gray preview.
+- Every new Piper or DiffSinger vocal render also saves a separate **dry vocal stem**
+  for the melody and each harmony, with individual players and WAV downloads.
+  Stems reuse the same synthesized performances as the combined dry vocal; no extra
+  synthesis is needed. They have identical start times and lengths, including silence
+  where a part is absent, so import them at the same position in a DAW.
+  Stems are mono 44.1 kHz, 32-bit float WAVs with the combined vocal's shared gain
+  (not individually normalized), preserving balance and headroom. Their sum matches
+  the combined dry vocal apart from its 16-bit quantization. Existing dry/accompanied
+  WAVs are unchanged. Older saved renders need to be rendered again to gain stems.
 - Each vocal render is saved as a separate session snapshot, linked from its line
   draft and restored after a reload. Editing notes or syllables marks that recording
   out of date; render again to hear the current version. Editing during rendering
@@ -126,10 +159,13 @@ each voice's page has a Downloads section. The loader also links the broader
 [OpenUtau SVS Index](https://openutau.github.io/svs-index/) (search for DiffSinger).
 These are community listings, not a catalogue of banks tested with this app: English
 support or OpenUtau compatibility alone does not guarantee compatibility here.
-Choose **Load local
-voice** to open the loader, enter its full local folder path (the folder containing
+Choose **Load local voice** to open the loader, enter its full local folder path (the folder containing
 `dsconfig.yaml`), then choose **Load profile**. The loaded voice is selected automatically.
 Alternatively, folders directly under `models/diffsinger/` are discovered automatically.
+Packages with singer folders one level below that are also discovered when each singer
+has `character.yaml` and `dsconfig.yaml`. For a package containing one singer, the loader
+accepts either the package folder or the singer folder. Shared model paths are allowed
+only within the singer folder or its sibling `0_CORE/`; keep the extracted layout intact.
 Registered external paths are saved in `models/diffsinger/profiles.json`; loading does
 not copy, upload, or modify the voicebank. Only load models from trusted sources.
 
@@ -137,24 +173,52 @@ The voicebank must include a compatible vocoder at `dsvocoder/vocoder.yaml` and 
 file. Acoustic/vocoder timing and declared mel specifications must agree. Optional
 `dsdur/` and `dspitch/` models provide learned phoneme timing and natural pitch.
 The adapter supports float32, 256-dimensional speaker embeddings and ARPABET phone
-symbols (plain or `en/`-prefixed). It uses the app's pronunciation data, not OpenUtau's
-complete language-specific phonemizers. Unknown pronunciations remain flagged; unsupported
-phonemes fail explicitly. Banks requiring language-ID inputs or additional energy,
-breathiness, tension, or voicing variance prediction are not supported yet. A profile
+symbols (plain or `en/`-prefixed), including single-symbol replacements from a bank's
+`dsdict-en.yaml` (in the bank root or `dsdur/`). Predictor models use their own token IDs;
+they must cover the English phonemes and dictionary replacements used by the app,
+but need not include unused training tokens or other languages' phonemes.
+It uses the app's pronunciation data, not OpenUtau's complete language-specific
+phonemizers or word-dictionary overrides. Unknown pronunciations remain flagged;
+unsupported phonemes fail explicitly. Required energy, breathiness, voicing, and tension
+are generated by the bank's matching `dsvariance/` models, not filled with neutral
+constants. The **Pitch / vocal-detail step target** controls both pitch and variance
+sampling, including variance in score-pitch mode. Multilingual models can use their
+declared language-ID mappings: English `en/` phones receive the model's English ID,
+while unprefixed shared symbols such as `SP` receive ID 0. Each acoustic/predictor
+model uses its own language and token mappings. This does not add non-English lyric parsing.
+A profile
 passing file checks is not a guarantee of inference compatibility; graph errors are
 shown and saved without substituting Piper or guide tones.
 
-An initial local voice for this workspace is
-[LEONA -Ubasti- AI beta, by Lotte V](https://github.com/lottev1991/LotteV-Voicebank-Update-Repo/releases/tag/v0.0.1b-leona)
-(approximately 511 MiB download). It offers Core, CatNip, and CatNap modes and English-primary
-training. It is not redistributed as part of this source. Creator downloads are linked
-from the app; additional downloads are manual, not automatic.
+The installed male pop voice for this workspace is **TIGER DS v110**, by tigermeat.
+The creator links its ZIP in the
+[previous-release downloads](https://drive.google.com/drive/folders/14CZJ8429IYnefayetGCC8bA2TswEXJem)
+on the [official TIGER page](https://tigermeat.xyz/cast/tiger/).
+Extract `TIGER_DS_v110.zip` into `models/diffsinger/TIGER_DS_v110/`.
+It includes its acoustic, duration, pitch, and custom vocoder models; no extra
+dependencies or modified voicebank files are needed. Start with **01 Fresh** for pop.
+Other modes are Disco, Electric, Vinyl, Mystic, Glam, and Royal. Predictor speaker
+embeddings are matched by name when available, even when their order differs.
+JoNah and LEONA are no longer installed; existing recordings remain untouched.
 
-**Licences:** credit Lotte V when using LEONA and read its included terms. The voicebank's
-voice licence and its bundled custom vocoder licence differ: the bundled vocoder is
-labelled **CC BY-NC-SA 4.0**, despite general commercial-use permission for the voicebank.
-Do not assume commercial clearance for that combination. The app shows this warning.
-Review the individual model, vocoder, and creator terms for every profile.
+**A.I.CHI DIFFSINGER MM VER 1.1** is also supported with its supplied duration, pitch,
+and variance models. Its English dictionary replacements distinguish English consonants
+from the shared multilingual symbols; its tension curve is predicted by `dsvariance/`.
+This bank does not bundle its vocoder. Download the official
+[2024.02 NSF-HiFiGAN log-E dependency](https://github.com/openvpi/vocoders/releases/download/nsf-hifigan-44.1k-hop512-128bin-2024.02/nsf_hifigan_44.1k_hop512_128bin_2024.02_logE.oudep)
+(about 50 MiB), treat the `.oudep` file as a ZIP archive, and extract its contents into
+the bank's `dsvocoder/` folder. That folder must directly contain `vocoder.yaml`, the ONNX
+file, and the included notices. Use the **log-E** package, not the older log10 package
+or another voicebank's custom vocoder. The acoustic/vocoder mel configurations must match.
+Keep the bank's original terms and credits: published work must identify the
+**A.I.CHI MM / Megamodel** version and follow the included Terms of Service.
+The downloaded community vocoder is **CC BY-NC-SA 4.0**, regardless of the voicebank's
+separate commercial-use permission. Do not redistribute the voicebank.
+
+**Licences:** credit TIGER / tigermeat and read the included `extra/LICENSE.md`,
+shown in **Selected voice: credits & terms**. Commercial usage requires a licence
+from the rights holder. Review the separate vocoder documents as well as the
+individual model, vocoder, and creator terms for every profile.
 
 ### Musical choices and limits
 

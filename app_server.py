@@ -14,7 +14,7 @@ from flask import Flask, abort, jsonify, request, send_from_directory
 from werkzeug.exceptions import HTTPException
 
 from benchmark import ENGINES, RESULTS_PATH, ROOT
-from generator import build_custom_variation, build_song_render, generate_variations
+from generator import build_custom_variation, build_harmonies, build_song_render, generate_variations
 from parser import DEFAULT_CHORDS, DEFAULT_LYRICS, parse_inputs
 from session_render import prepare_session, render_session
 
@@ -173,6 +173,8 @@ def render_custom(session_id: str):
             variation["lines"] = [{**line, "start_eighth": pickup, "end_eighth": end - start}]
             inputs["line_index"] = index
             inputs["chords"] = line["chords"]
+        variation["melody"]["harmonies"] = build_harmonies(
+            variation["melody"]["syllables"], data.get("harmonies", []))
         inputs["lyrics"] = variation["melody"]["lyric_line"]
         parsed["warnings"] = list(dict.fromkeys(parsed["warnings"] + warnings))
     except ValueError as exc:

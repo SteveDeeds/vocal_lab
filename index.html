@@ -112,12 +112,20 @@ Em Cmaj7 D Em</textarea>
           <label for="idea-select">Phrasing idea<select id="idea-select"></select></label>
           <button id="generate-line" class="primary" type="button">Generate line</button>
         </div>
-        <p class="hint overwrite-warning">Generate will overwrite the notes on this line. Your other lines and edited syllables are kept.</p>
+        <p class="hint overwrite-warning">Generate will overwrite notes and remove harmonies on this line. Your other lines and edited syllables are kept.</p>
         <div class="line-heading">
           <div class="idea-copy"><h3 id="idea-title"></h3><p id="idea-description" class="muted"></p></div>
         </div>
+        <div class="editor-bar">
+          <label for="part-select">Selected part<select id="part-select"><option value="-1">Melody</option></select></label>
+          <button id="add-harmony-above" type="button" class="secondary">Add harmony above</button>
+          <button id="add-harmony-below" type="button" class="secondary">Add harmony below</button>
+          <button id="remove-harmony" type="button" class="secondary" disabled>Remove harmony</button>
+          <span class="hint">All parts share the roll. Click a colored note to edit it. Harmony timing and lyrics follow the melody; pitches are independent.</span>
+        </div>
         <div class="roll-meta">
           <span id="song-key" class="key-label"></span><span id="song-tempo"></span>
+          <div id="part-legend" class="legend part-legend" aria-label="Note parts"></div>
           <div class="legend" aria-label="Piano roll legend">
             <span><i class="swatch scale"></i>In scale</span>
             <span><i class="swatch chord"></i>In chord</span>
@@ -127,11 +135,13 @@ Em Cmaj7 D Em</textarea>
           </div>
         </div>
         <p id="roll-help" class="hint"></p>
-        <div id="piano-roll" class="piano-roll" tabindex="0" role="region" aria-label="Melody piano roll" aria-describedby="roll-help"></div>
+        <div id="piano-roll" class="piano-roll" tabindex="0" role="region" aria-label="Melody and harmony piano roll" aria-describedby="roll-help"></div>
         <div class="editor-bar">
           <button id="preview" type="button" class="primary">Play displayed notes</button>
           <button id="stop-preview" type="button" class="secondary" disabled>Stop</button>
-          <span class="hint">Flute + organ: this line and the grayed-out next bar, without count-in.</span>
+          <label class="preview-click" for="preview-click"><input id="preview-click" type="checkbox" aria-describedby="preview-click-help">Clave click</label>
+          <span id="preview-click-help" class="hint">Tick-tock-tock-tock in 4/4. Preview only; changing this stops playback.</span>
+          <span class="hint">Melody + all harmonies with organ chords: this line and the next-bar preview, without count-in.</span>
           <div class="draft-actions">
             <button id="save-custom" type="button" class="secondary" disabled>Save JSON</button>
             <label class="file-button secondary">Load JSON<input id="load-custom" type="file" accept=".json,application/json"></label>
@@ -196,7 +206,7 @@ Em Cmaj7 D Em</textarea>
               <summary>Render quality &amp; sampling</summary>
               <div class="render-fields">
                 <label for="ds-steps">Acoustic step target<input id="ds-steps" data-setting="steps" type="number" min="5" max="100" step="1" value="30"></label>
-                <label for="ds-pitch-steps">Pitch step target<input id="ds-pitch-steps" data-setting="pitch_steps" type="number" min="5" max="100" step="1" value="20"></label>
+                <label for="ds-pitch-steps">Pitch / vocal-detail step target <span class="hint">Also controls predicted tension and other vocal details, when supported.</span><input id="ds-pitch-steps" data-setting="pitch_steps" type="number" min="5" max="100" step="1" value="20"></label>
               </div>
               <p class="hint">More steps take longer and may improve detail. Older diffusion models round up to a supported sampling schedule.</p>
             </details>
@@ -216,7 +226,9 @@ Em Cmaj7 D Em</textarea>
             </form>
             <p class="hint">Supported: English ARPABET-compatible OpenUtau DiffSinger ONNX banks with an included
               <code>dsvocoder</code> folder. English support or OpenUtau compatibility alone does not guarantee compatibility here.
-              Banks requiring language-ID or variance models are reported as unsupported, not silently approximated. Review each creator's and vocoder's licence before use.</p>
+              Vocal-detail controls such as tension require the bank's matching <code>dsvariance</code> models.
+              Multilingual banks can supply language-ID mappings for English phones.
+              Keep shared <code>0_CORE</code> folders beside their singer folders. Review each creator's and vocoder's licence before use.</p>
             <p id="ds-load-status" role="status" aria-live="polite"></p>
           </details>
         </div>

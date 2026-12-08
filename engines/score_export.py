@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -66,7 +67,7 @@ def _pieces(ticks: int) -> list[int]:
     return out
 
 
-def export_musicxml(melody: dict, path: Path) -> Path:
+def _musicxml(melody: dict) -> str:
     pickup = _ticks(melody.get("pickup_eighths", 1))
     end = max(_ticks(s["start_eighth"] + s["eighths"]) for s in melody["syllables"])
     end = max(end, max(_ticks(c["start_eighth"] + c["eighths"]) for c in melody["chords"]))
@@ -130,6 +131,22 @@ def export_musicxml(melody: dict, path: Path) -> Path:
            f'<work><work-title>{escape(melody.get("title", "Melody"))}</work-title></work>'
            '<part-list><score-part id="P1"><part-name>Voice</part-name></score-part></part-list>'
            f'<part id="P1">{"".join(measures)}</part></score-partwise>\n')
+    return xml
+
+
+def export_musicxml(melody: dict, path: Path) -> Path:
+    xml = _musicxml(melody)
+    if melody.get("harmonies"):
+        score = ET.fromstring(xml)
+        part_list = score.find("part-list")
+        for index, harmony in enumerate(melody["harmonies"], 2):
+            part_id = f"P{index}"
+            definition = ET.SubElement(part_list, "score-part", id=part_id)
+            ET.SubElement(definition, "part-name").text = harmony["name"]
+            part = ET.fromstring(_musicxml({**melody, "syllables": harmony["syllables"]})).find("part")
+            part.set("id", part_id)
+            score.append(part)
+        xml = '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(score, encoding="unicode") + "\n"
     path.write_text(xml, encoding="utf-8")
     return path
 
@@ -174,6 +191,11 @@ def export_midi(melody: dict, path: Path) -> Path:
               [s["midi"]], s["text"].strip("-") + ("" if s["is_word_end"] else "-"))
              for s in melody["syllables"]]
     build("Voice", 0, 52, vocal)
+    for harmony in melody.get("harmonies", []):
+        events = [(offset + round(s["start_eighth"] * eighth_ticks), round(s["eighths"] * eighth_ticks),
+                   [s["midi"]], s["text"].strip("-") + ("" if s["is_word_end"] else "-"))
+                  for s in harmony["syllables"]]
+        build(harmony["name"], 2, 52, events)
     chords = [(offset + round(c["start_eighth"] * eighth_ticks), round(c["eighths"] * eighth_ticks),
                c["voicing_midi"], None) for c in melody["chords"]]
     build("Chords", 1, 89, chords)
