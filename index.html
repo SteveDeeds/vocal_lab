@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lyric &amp; Chord Phrasing Lab</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <div class="brand"><span class="brand-mark" aria-hidden="true">|||</span>
+      <div><h1>Phrasing Lab</h1><p class="muted">Turn your words into a melody.</p></div>
+    </div>
+    <nav aria-label="Workspace">
+      <button id="inputs-tab" class="nav-step active" type="button" aria-current="page"><span>1</span> Song inputs</button>
+      <button id="ideas-tab" class="nav-step" type="button" disabled><span>2</span> Phrasing ideas</button>
+      <button id="render-tab" class="nav-step" type="button"><span>3</span> Vocal render</button>
+    </nav>
+    <span class="local-label">LOCAL WORKSPACE</span>
+  </header>
+
+  <main>
+    <section id="inputs-page" aria-labelledby="inputs-heading">
+      <div class="page-heading"><p class="eyebrow">START WITH THE SONG</p>
+        <h2 id="inputs-heading">Give your lyrics a voice.</h2>
+        <p class="muted">Write your lines, set the harmony, and shape your melody one line at a time.</p>
+      </div>
+      <section class="card composer">
+      <form id="generate-form">
+        <div class="inputs">
+          <label for="lyrics"><span class="field-title">Lyrics <span class="hint">One phrase per line</span></span>
+            <textarea id="lyrics" rows="7" wrap="off" required spellcheck="false">The veil of darkness covers up your face
+It voids the warranty and seals my fate
+There is nothing of value left to acquire
+we are alone together on this side of the wire</textarea>
+          </label>
+          <label for="chords"><span class="field-title">Chords <span class="hint">Match each lyric line</span></span>
+            <textarea id="chords" rows="7" wrap="off" required spellcheck="false">Em7 C D Em
+Em C D Em
+Em C D Em
+Em Cmaj7 D Em</textarea>
+          </label>
+        </div>
+        <div class="controls">
+          <label for="bpm">BPM<input id="bpm" type="number" min="40" max="200" value="95" required step="1"></label>
+          <label for="vocal-octave">Vocal range<select id="vocal-octave">
+            <option value="tenor">Tenor / Baritone C3-G4</option>
+            <option value="alto">Alto / Soprano C4-G5</option>
+          </select></label>
+          <button id="generate" class="primary" type="submit" disabled>Start phrasing <span aria-hidden="true">&rarr;</span></button>
+        </div>
+      </form>
+      <p class="hint">4/4 time. Each chord token starts a bar; long phrases extend chords. Extra chord lines are ignored;
+        missing lines repeat the last progression. Key is inferred from the whole progression; all melodies stay
+        in that scale. English pronunciation/stress and the preferred tonal center are heuristic.
+        Up to 16 lines / 256 syllables.</p>
+      <p id="generation-status" role="status" aria-live="polite">Connecting to the local server...</p>
+      </section>
+    <details class="card benchmark">
+      <summary>Engine benchmark &amp; reference tools</summary>
+      <p class="lyric" id="lyric">Loading results.json...</p>
+      <div class="meta" id="meta"></div>
+      <div class="section-head">
+        <h2>Piper benchmark</h2>
+      </div>
+      <div class="table-wrap">
+        <table id="results">
+          <thead>
+            <tr>
+              <th>Engine</th>
+              <th class="num">Model Load (s)</th>
+              <th class="num">Render (s)</th>
+              <th class="num">Total (s)</th>
+              <th class="num">RTF</th>
+              <th>Status</th>
+              <th>Dry Vocal</th>
+              <th>Vocal + Chords</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p class="hint">RTF = render time ÷ audio duration (lower is faster). 44.1 kHz, −16 LUFS target;
+        the −1 dBFS peak guard can lower the final loudness.
+        Load time includes Python module imports + model/session init in a fresh process.</p>
+    <section class="card">
+      <h2>Reference</h2>
+      <div class="ref">
+        <div><span class="label">Backing only (count-in + Em → Cmaj7 → D → Em)</span><audio id="backing" controls preload="none"></audio></div>
+        <div id="downloads"></div>
+      </div>
+      <div class="table-wrap">
+        <table id="melody"><thead><tr><th>#</th><th>Syllable</th><th>Chord</th><th>Note</th><th>MIDI</th><th>8ths</th></tr></thead><tbody></tbody></table>
+      </div>
+    </section>
+
+    <section class="card" id="details-card">
+      <h2>Engine details &amp; errors</h2>
+      <div id="details"></div>
+    </section>
+    </details>
+    </section>
+
+    <section id="ideas-page" aria-labelledby="ideas-heading" hidden>
+      <div class="page-heading ideas-heading">
+        <div><p class="eyebrow">FIND YOUR PHRASING</p><h2 id="ideas-heading">A little different. A little more you.</h2></div>
+        <button id="back-to-inputs" class="secondary" type="button">Edit song inputs</button>
+      </div>
+      <section class="card idea-workspace">
+        <div class="idea-toolbar">
+          <label for="line-select">Working line<select id="line-select"></select></label>
+          <label for="idea-select">Phrasing idea<select id="idea-select"></select></label>
+          <button id="generate-line" class="primary" type="button">Generate line</button>
+        </div>
+        <p class="hint overwrite-warning">Generate will overwrite the notes on this line. Your other lines and edited syllables are kept.</p>
+        <div class="line-heading">
+          <div class="idea-copy"><h3 id="idea-title"></h3><p id="idea-description" class="muted"></p></div>
+        </div>
+        <div class="roll-meta">
+          <span id="song-key" class="key-label"></span><span id="song-tempo"></span>
+          <div class="legend" aria-label="Piano roll legend">
+            <span><i class="swatch scale"></i>In scale</span>
+            <span><i class="swatch chord"></i>In chord</span>
+            <span><i class="swatch natural"></i>White key</span>
+            <span><i class="swatch accidental"></i>Black key</span>
+            <span><i class="swatch next"></i>Next bar (read-only)</span>
+          </div>
+        </div>
+        <p id="roll-help" class="hint"></p>
+        <div id="piano-roll" class="piano-roll" tabindex="0" role="region" aria-label="Melody piano roll" aria-describedby="roll-help"></div>
+        <div class="editor-bar">
+          <button id="preview" type="button" class="primary">Play displayed notes</button>
+          <button id="stop-preview" type="button" class="secondary" disabled>Stop</button>
+          <span class="hint">Flute + organ: this line and the grayed-out next bar, without count-in.</span>
+          <div class="draft-actions">
+            <button id="save-custom" type="button" class="secondary" disabled>Save JSON</button>
+            <label class="file-button secondary">Load JSON<input id="load-custom" type="file" accept=".json,application/json"></label>
+          </div>
+        </div>
+        <div id="custom-vocal-controls" class="editor-bar" hidden>
+          <label for="render-engine">Vocal engine for this line<select id="render-engine"></select></label>
+          <button id="render-vocals" type="button" class="primary">Render vocals</button>
+          <span class="hint">Sings your edited notes and lyrics. Changed words must keep their original syllable count.</span>
+        </div>
+        <p id="vocal-status" role="status" aria-live="polite" hidden></p>
+        <form id="note-editor" class="note-editor">
+          <span id="note-selection" class="hint">Select a note to inspect it.</span>
+          <label for="note-syllable">Syllable<input id="note-syllable" type="text" maxlength="80" required disabled></label>
+          <label for="note-pitch">Pitch<select id="note-pitch" disabled></select></label>
+          <label for="note-start">Start (beats from line beginning)<input id="note-start" type="number" min="0" step="0.25" required disabled></label>
+          <label for="note-length">Length (beats)<input id="note-length" type="number" min="0.25" step="0.25" required disabled></label>
+          <button id="apply-note" type="submit" class="secondary" disabled>Apply note</button>
+        </form>
+        <p id="editor-status" role="status" aria-live="polite"></p>
+        <div id="idea-media"></div>
+      </section>
+      <details class="card session-details"><summary>Session details &amp; musical assumptions</summary><div id="session-notes"></div></details>
+    </section>
+
+    <section id="render-page" aria-labelledby="render-heading" hidden>
+      <div class="page-heading ideas-heading">
+        <div><p class="eyebrow">THE FINAL PERFORMANCE</p>
+          <h2 id="render-heading">Your melody. A singing voice.</h2>
+          <p class="muted">Render your edited lines with DiffSinger, locally on CPU. Your phrasing stays yours.</p>
+        </div>
+        <button id="render-back" class="secondary" type="button">Back to phrasing</button>
+      </div>
+      <div class="render-layout">
+        <div>
+          <form id="diffsinger-form" class="card">
+            <div class="section-head render-section-head"><h3>Voice &amp; performance</h3><span class="badge">DIFFSINGER / CPU</span></div>
+            <div class="render-fields">
+              <label class="render-wide" for="ds-profile">Voice profile<select id="ds-profile" required><option value="">Loading voice profiles...</option></select></label>
+              <div class="render-wide profile-actions">
+                <a href="https://utaudb.cc/search.php?software=diffsinger&amp;view=list" target="_blank" rel="noopener noreferrer">Find more voices (UtauDB)</a>
+                <button id="ds-open-loader" class="secondary" type="button" aria-controls="ds-voices-panel">Load local voice</button>
+                <span class="hint">Browse community DiffSinger voices and their download links. Not all banks work in this app; check compatibility below before downloading.</span>
+              </div>
+              <label for="ds-mode">Vocal mode<select id="ds-mode"></select></label>
+              <label for="ds-scope">Render<select id="ds-scope"><option value="song">Whole edited song</option></select></label>
+              <label for="ds-pitch-mode">Pitch performance<select id="ds-pitch-mode" data-setting="pitch_mode">
+                <option value="predicted">Natural (voicebank pitch model)</option><option value="score">Score pitch + vibrato</option>
+              </select></label>
+              <label for="ds-expression">Pitch expressiveness <span class="hint">Natural pitch variation: 0 = restrained, 1 = fully expressive. Natural pitch mode only.</span>
+                <input id="ds-expression" data-setting="expression" type="number" min="0" max="1" step="0.05" value="1"></label>
+              <label for="ds-timbre">Model timbre shift <span class="hint">Neutral = 0; does not transpose notes</span>
+                <input id="ds-timbre" data-setting="timbre" type="number" min="-1" max="1" step="0.05" value="0"></label>
+              <label for="ds-velocity">Articulation speed <span class="hint">Controls how quickly syllables are articulated (1 = normal), without changing song tempo.</span>
+                <input id="ds-velocity" data-setting="velocity" type="number" min="0.5" max="2" step="0.05" value="1"></label>
+              <label for="ds-vibrato-depth">Vibrato depth (cents) <span class="hint">Score pitch only</span>
+                <input id="ds-vibrato-depth" data-setting="vibrato_depth" type="number" min="0" max="80" step="1" value="20"></label>
+              <label for="ds-vibrato-rate">Vibrato rate (Hz) <span class="hint">Score pitch only</span>
+                <input id="ds-vibrato-rate" data-setting="vibrato_rate" type="number" min="3" max="9" step="0.1" value="5.5"></label>
+            </div>
+            <details class="render-quality">
+              <summary>Render quality &amp; sampling</summary>
+              <div class="render-fields">
+                <label for="ds-steps">Acoustic step target<input id="ds-steps" data-setting="steps" type="number" min="5" max="100" step="1" value="30"></label>
+                <label for="ds-pitch-steps">Pitch step target<input id="ds-pitch-steps" data-setting="pitch_steps" type="number" min="5" max="100" step="1" value="20"></label>
+              </div>
+              <p class="hint">More steps take longer and may improve detail. Older diffusion models round up to a supported sampling schedule.</p>
+            </details>
+            <p id="ds-capabilities" class="hint"></p>
+            <p id="ds-notice" class="warnings hint"></p>
+            <button id="ds-render" class="primary" type="submit" disabled>Render vocal take</button>
+            <p id="ds-status" role="status" aria-live="polite">Loading DiffSinger profiles...</p>
+          </form>
+          <details class="card" id="ds-voices-panel">
+            <summary>Load another voice profile</summary>
+            <p class="hint">Download a voicebank from a trusted creator and extract it. Enter the full local path of the folder containing <code>dsconfig.yaml</code>, then choose Load profile. The voice will be selected and saved for future use; files are not copied or uploaded.</p>
+            <p><a id="ds-download-voices" href="https://utaudb.cc/search.php?software=diffsinger&amp;view=list" target="_blank" rel="noopener noreferrer">UtauDB: DiffSinger voicebanks</a> - Open a voice's page and look for its Downloads section.</p>
+            <p><a href="https://openutau.github.io/svs-index/" target="_blank" rel="noopener noreferrer">OpenUtau community SVS Index</a> - Search for DiffSinger; this broader index also lists other singing engines.</p>
+            <form id="ds-load-form" class="profile-loader">
+              <label for="ds-folder">Extracted voicebank folder<input id="ds-folder" type="text" placeholder="C:\Voices\My English DiffSinger Voice" required></label>
+              <button id="ds-load" class="secondary" type="submit">Load profile</button>
+            </form>
+            <p class="hint">Supported: English ARPABET-compatible OpenUtau DiffSinger ONNX banks with an included
+              <code>dsvocoder</code> folder. English support or OpenUtau compatibility alone does not guarantee compatibility here.
+              Banks requiring language-ID or variance models are reported as unsupported, not silently approximated. Review each creator's and vocoder's licence before use.</p>
+            <p id="ds-load-status" role="status" aria-live="polite"></p>
+          </details>
+        </div>
+        <div>
+          <section class="card">
+            <p class="eyebrow">YOUR EDITED SCORE</p><h3 id="ds-song-title">No song selected</h3>
+            <div id="ds-song-summary" class="render-song-summary"><p class="muted">Start phrasing a song on tab 1, then shape its lines on tab 2.</p></div>
+          </section>
+          <section class="card render-take">
+            <p class="eyebrow">THE TAKE</p><h3>Listen &amp; download</h3>
+            <p id="ds-freshness" class="warnings" role="status" hidden></p>
+            <div id="ds-media"><p class="muted">Your rendered vocal and accompanied mix will appear here. Every take is saved separately; rendering never changes your notes.</p></div>
+          </section>
+          <details class="card" id="ds-license-panel">
+            <summary>Selected voice: credits &amp; terms</summary>
+            <pre id="ds-readme" class="voice-readme"></pre>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>Made for exploring, not perfect takes. <span>4/4 time &middot; Runs locally &middot; No cloud calls</span></footer>
+  <script src="app.js"></script>
+</body>
+</html>

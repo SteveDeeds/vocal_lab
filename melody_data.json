@@ -1,0 +1,34 @@
+{
+  "title": "We Are Alone Together (test line)",
+  "lyric_line": "we [Em]are alone [Cmaj7]together on [D]this side of the [Em]wire",
+  "tempo_bpm": 100,
+  "eighth_note_s": 0.3,
+  "time_signature": "4/4",
+  "key": "E minor",
+  "syllables": [
+    {"index": 1,  "text": "we",     "word": "we",       "chord": null,    "midi": 52, "note": "E3", "eighths": 1, "start_eighth": 0,  "duration_s": 0.3, "arpabet": ["W", "IY"],        "tts_text": "we",    "is_word_end": true},
+    {"index": 2,  "text": "are",    "word": "are",      "chord": "Em",    "midi": 52, "note": "E3", "eighths": 1, "start_eighth": 1,  "duration_s": 0.3, "arpabet": ["AA", "R"],        "tts_text": "are",   "is_word_end": true},
+    {"index": 3,  "text": "a-",     "word": "alone",    "chord": "Em",    "midi": 52, "note": "E3", "eighths": 1, "start_eighth": 2,  "duration_s": 0.3, "arpabet": ["AH"],             "tts_text": "uh",    "is_word_end": false},
+    {"index": 4,  "text": "-lone",  "word": "alone",    "chord": "Em",    "midi": 52, "note": "E3", "eighths": 1, "start_eighth": 3,  "duration_s": 0.3, "arpabet": ["L", "OW", "N"],   "tts_text": "lone",  "is_word_end": true},
+    {"index": 5,  "text": "to-",    "word": "together", "chord": "Cmaj7", "midi": 48, "note": "C3", "eighths": 1, "start_eighth": 4,  "duration_s": 0.3, "arpabet": ["T", "AH"],        "tts_text": "tuh",   "is_word_end": false},
+    {"index": 6,  "text": "-geth-", "word": "together", "chord": "Cmaj7", "midi": 48, "note": "C3", "eighths": 1, "start_eighth": 5,  "duration_s": 0.3, "arpabet": ["G", "EH", "DH"],  "tts_text": "geth",  "is_word_end": false},
+    {"index": 7,  "text": "-er",    "word": "together", "chord": "Cmaj7", "midi": 48, "note": "C3", "eighths": 1, "start_eighth": 6,  "duration_s": 0.3, "arpabet": ["ER"],             "tts_text": "er",    "is_word_end": true},
+    {"index": 8,  "text": "on",     "word": "on",       "chord": "Cmaj7", "midi": 48, "note": "C3", "eighths": 1, "start_eighth": 7,  "duration_s": 0.3, "arpabet": ["AA", "N"],        "tts_text": "on",    "is_word_end": true},
+    {"index": 9,  "text": "this",   "word": "this",     "chord": "D",     "midi": 50, "note": "D3", "eighths": 1, "start_eighth": 8,  "duration_s": 0.3, "arpabet": ["DH", "IH", "S"],  "tts_text": "this",  "is_word_end": true},
+    {"index": 10, "text": "side",   "word": "side",     "chord": "D",     "midi": 50, "note": "D3", "eighths": 1, "start_eighth": 9,  "duration_s": 0.3, "arpabet": ["S", "AY", "D"],   "tts_text": "side",  "is_word_end": true},
+    {"index": 11, "text": "of",     "word": "of",       "chord": "D",     "midi": 50, "note": "D3", "eighths": 1, "start_eighth": 10, "duration_s": 0.3, "arpabet": ["AH", "V"],        "tts_text": "of",    "is_word_end": true},
+    {"index": 12, "text": "the",    "word": "the",      "chord": "D",     "midi": 50, "note": "D3", "eighths": 1, "start_eighth": 11, "duration_s": 0.3, "arpabet": ["DH", "AH"],       "tts_text": "the",   "is_word_end": true},
+    {"index": 13, "text": "wire",   "word": "wire",     "chord": "Em",    "midi": 52, "note": "E3", "eighths": 2, "start_eighth": 12, "duration_s": 0.6, "arpabet": ["W", "AY", "ER"],  "tts_text": "wire",  "is_word_end": true}
+  ],
+  "chords": [
+    {"name": "Em",    "start_eighth": 1,  "eighths": 3, "voicing_midi": [40, 52, 55, 59]},
+    {"name": "Cmaj7", "start_eighth": 4,  "eighths": 4, "voicing_midi": [36, 52, 55, 59]},
+    {"name": "D",     "start_eighth": 8,  "eighths": 4, "voicing_midi": [38, 50, 54, 57]},
+    {"name": "Em",    "start_eighth": 12, "eighths": 4, "voicing_midi": [40, 52, 55, 59]}
+  ],
+  "accompaniment": {
+    "lead_in_eighths": 7,
+    "tail_s": 1.2,
+    "click_every_eighths": 2
+  }
+}
