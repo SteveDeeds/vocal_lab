@@ -115,6 +115,7 @@ Em Cmaj7 D Em</textarea>
           <label for="line-select">Working line<select id="line-select"></select></label>
           <label for="idea-select">Melody template<select id="idea-select"></select></label>
           <button id="generate-line" class="primary" type="button">Generate line</button>
+          <button id="save-melody" type="button" class="secondary" disabled>Save melody as template...</button>
         </div>
         <p class="hint overwrite-warning">Generate will overwrite notes and remove harmonies on this line. Your other lines and edited syllables are kept.</p>
         <div class="line-heading">
@@ -135,7 +136,7 @@ Em Cmaj7 D Em</textarea>
             <span><i class="swatch chord"></i>In chord</span>
             <span><i class="swatch natural"></i>White key</span>
             <span><i class="swatch accidental"></i>Black key</span>
-            <span><i class="swatch next"></i>Next bar (read-only)</span>
+            <span><i class="swatch next"></i>Neighboring notes (read-only)</span>
           </div>
         </div>
         <p id="roll-help" class="hint"></p>
@@ -145,9 +146,8 @@ Em Cmaj7 D Em</textarea>
           <button id="stop-preview" type="button" class="secondary" disabled>Stop</button>
           <label class="preview-click" for="preview-click"><input id="preview-click" type="checkbox" aria-describedby="preview-click-help">Clave click</label>
           <span id="preview-click-help" class="hint">Tick-tock-tock-tock in 4/4. Preview only; changing this stops playback.</span>
-          <span class="hint">Melody + all harmonies with organ chords: this line and the next-bar preview, without count-in.</span>
+          <span class="hint">Melody + all harmonies with organ chords: this phrase and its surrounding bars. Empty context bars remain visible at the start and end of the song.</span>
           <div class="draft-actions">
-            <button id="save-melody" type="button" class="secondary" disabled>Save melody...</button>
             <button id="save-custom" type="button" class="secondary" disabled>Save JSON</button>
             <label class="file-button secondary">Load JSON<input id="load-custom" type="file" accept=".json,application/json"></label>
           </div>
@@ -162,7 +162,7 @@ Em Cmaj7 D Em</textarea>
           <span id="note-selection" class="hint">Select a note to inspect it.</span>
           <label for="note-syllable">Syllable<input id="note-syllable" type="text" maxlength="80" required disabled></label>
           <label for="note-pitch">Pitch<select id="note-pitch" disabled></select></label>
-          <label for="note-start">Start (beats from line beginning)<input id="note-start" type="number" min="0" step="0.25" required disabled></label>
+          <label for="note-start">Start (beats from bar 1; negative = pickup)<input id="note-start" type="number" min="-4" step="0.25" required disabled></label>
           <label for="note-length">Length (beats)<input id="note-length" type="number" min="0.25" step="0.25" required disabled></label>
           <button id="apply-note" type="submit" class="secondary" disabled>Apply note</button>
         </form>
@@ -198,7 +198,8 @@ Em Cmaj7 D Em</textarea>
         <p class="hint template-help">Scale = song's inferred scale; Chord = current chord (including chromatic tones);
           Locked = keep the transposed target pitch. Click empty space to add a note. Drag a note across another to
           swap them; the held note stays under the pointer. Drag notes or their right edges;
-          arrow keys move, Shift + Left/Right resizes. All editing snaps to sixteenths.</p>
+          arrow keys move, Shift + Left/Right resizes. All editing snaps to sixteenths.
+          Use the Pickup bar or negative start beats (down to -4) for notes before bar 1; saved templates preserve pickups.</p>
         <div id="template-roll" class="piano-roll" tabindex="0" role="region" aria-label="Target melody piano roll"></div>
         <div class="editor-bar">
           <button id="template-preview" type="button" class="primary">Play target melody</button>
@@ -209,7 +210,7 @@ Em Cmaj7 D Em</textarea>
         <form id="template-note-editor" class="note-editor">
           <span id="template-note-selection" class="hint">Select a note, or add one.</span>
           <label for="template-note-pitch">Pitch<select id="template-note-pitch"></select></label>
-          <label for="template-note-start">Start (beats)<input id="template-note-start" type="number" min="0" step="0.25" value="0" required></label>
+          <label for="template-note-start">Start (beats; negative = pickup)<input id="template-note-start" type="number" min="-4" step="0.25" value="0" required></label>
           <label for="template-note-length">Length (beats)<input id="template-note-length" type="number" min="0.25" step="0.25" value="1" required></label>
           <label for="template-note-rule">Harmonic rule<select id="template-note-rule">
             <option value="scale">Scale</option><option value="chord">Chord</option><option value="locked">Locked</option>
@@ -222,6 +223,8 @@ Em Cmaj7 D Em</textarea>
           <button id="template-remove-note" type="button" class="secondary" disabled>Remove note</button>
         </form>
         <p id="template-status" role="status" aria-live="polite"></p>
+        <p class="hint template-help">To reuse a saved melody on the next phrase: Back to phrasing, choose the next Working line,
+          select your saved Melody template, then Generate line. Only that line is replaced.</p>
       </section>
     </section>
 

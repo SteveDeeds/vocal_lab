@@ -187,20 +187,19 @@ def render_custom(session_id: str):
         inputs = {**manifest["input"], "engine": engine,
                   "source_session": session_id, "source_id": source["id"]}
         parsed = parse_inputs(inputs["lyrics"], inputs["chords"])
+        index = data.get("line_index")
+        if "line_index" in data and (type(index) is not int or not 0 <= index < len(source["lines"])):
+            raise ValueError("line_index must identify a line in this session.")
         variation, warnings = build_custom_variation(
             {**source, "tonality": source.get("tonality", parsed["tonality"])},
-            data.get("syllables"), inputs["vocal_octave"])
+            data.get("syllables"), inputs["vocal_octave"], line_index=index)
         if "line_index" in data:
-            index = data["line_index"]
-            if type(index) is not int or not 0 <= index < len(source["lines"]):
-                raise ValueError("line_index must identify a line in this session.")
             line = variation["lines"][index]
-            originals = [s for s in source["syllables"] if s["line_index"] == index]
-            start = min(source["lines"][index]["start_eighth"], originals[0]["start_eighth"])
             end = line["end_eighth"]
             melody = variation["melody"]
             notes = [s for s in melody["syllables"] if s["line_index"] == index]
-            if any(s["start_eighth"] < start or s["start_eighth"] + s["eighths"] > end for s in notes):
+            start = min(line["start_eighth"], notes[0]["start_eighth"])
+            if any(s["start_eighth"] < line["start_eighth"] - 8 or s["start_eighth"] + s["eighths"] > end for s in notes):
                 raise ValueError("Edited notes must fit within the selected line.")
             melody["syllables"] = [{**s, "start_eighth": s["start_eighth"] - start} for s in notes]
             melody["chords"] = [
@@ -209,6 +208,9 @@ def render_custom(session_id: str):
                 for c in melody["chords"]
                 if c["start_eighth"] < end and c["start_eighth"] + c["eighths"] > start
             ]
+            if melody["chords"] and melody["chords"][0]["start_eighth"] > 0:
+                melody["chords"][0]["eighths"] += melody["chords"][0]["start_eighth"]
+                melody["chords"][0]["start_eighth"] = 0
             pickup = line["start_eighth"] - start
             melody["pickup_eighths"] = pickup
             melody["accompaniment"]["lead_in_eighths"] = 8 - pickup if pickup else 8

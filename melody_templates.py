@@ -42,7 +42,7 @@ def validate_template(data: dict) -> dict:
     originals = data.get("notes")
     if not isinstance(originals, list) or not 1 <= len(originals) <= 256:
         raise ValueError("A melody needs 1-256 notes.")
-    notes, previous_end = [], 0
+    notes, previous_end = [], -8
     for i, original in enumerate(originals):
         if not isinstance(original, dict):
             raise ValueError(f"Invalid template note {i + 1}.")
@@ -52,7 +52,7 @@ def validate_template(data: dict) -> dict:
                 not _grid(start) or not _grid(duration) or duration < .5 or
                 start < previous_end or start + duration > length):
             raise ValueError(f"Template note {i + 1}: use ordered, non-overlapping MIDI notes on the "
-                             "sixteenth-note grid, within the melody's bars.")
+                             "sixteenth-note grid, within the melody's bars or its one-bar pickup.")
         if rule not in ("scale", "chord", "locked") or type(priority) is not int or not 1 <= priority <= 3:
             raise ValueError(f"Template note {i + 1}: choose scale/chord/locked and priority 1, 2, or 3.")
         notes.append(dict(midi=pitch, start_eighth=start, eighths=duration, rule=rule, priority=priority))
@@ -233,7 +233,8 @@ def generate_variations(parsed: dict, bpm: float = 95, vocal_octave: str = "teno
     for template in builtin_templates() if templates is None else templates:
         template = {**template, **validate_template(template)}
         notes, chords, lines = [], [], []
-        cursor = 0
+        pickup = max(0, -template["notes"][0]["start_eighth"])
+        cursor = pickup
         for line in parsed["lines"]:
             chord_bars = line.get("chord_bars")
             bars = max(int(template["length_eighths"] / 8),
@@ -247,6 +248,8 @@ def generate_variations(parsed: dict, bpm: float = 95, vocal_octave: str = "teno
             local_chords = [{**chord, "start_eighth": boundaries[i],
                              "eighths": boundaries[i + 1] - boundaries[i]}
                             for i, chord in enumerate(line["chords"])]
+            local_chords[0]["start_eighth"] -= pickup
+            local_chords[0]["eighths"] += pickup
             fitted, stats = _fit_rhythm(template["notes"], line["syllables"])
             messages = _fit_pitches(fitted, template, local_chords, parsed["tonality"], RANGES[vocal_octave])
             summary = (f"{stats['omitted']} lower-priority notes omitted as rests; "
@@ -256,21 +259,29 @@ def generate_variations(parsed: dict, bpm: float = 95, vocal_octave: str = "teno
             if chord_bars is not None and bars > len(chord_bars):
                 summary += f" Final chord held through {bars - len(chord_bars)} remaining template bar(s)."
             summary += " " + " ".join(messages)
+            if notes and fitted[0]["start_eighth"] + cursor < notes[-1]["start_eighth"] + notes[-1]["eighths"]:
+                cursor += 8
+                chords[-1]["eighths"] += 8
+                summary += " Added a bar to preserve the pickup without overlapping vocals."
             lines.append({"index": line["index"], "lyrics": line["lyrics"], "chords": line["chord_text"],
                           "start_eighth": cursor, "end_eighth": cursor + bars * 8,
                           "scale": parsed["tonality"]["name"], "fitting": summary.strip()})
             notes.extend({**note, "start_eighth": note["start_eighth"] + cursor,
                           "duration_s": note["eighths"] * 30 / bpm} for note in fitted)
-            chords.extend({**chord, "start_eighth": chord["start_eighth"] + cursor} for chord in local_chords)
+            for chord in local_chords:
+                start = max(0, chord["start_eighth"]) if chords else chord["start_eighth"]
+                chords.append({**chord, "start_eighth": start + cursor,
+                               "eighths": chord["start_eighth"] + chord["eighths"] - start})
             cursor += bars * 8
         for i, note in enumerate(notes, 1):
             note["index"] = i
         melody = {
             "title": template["name"], "lyric_line": "\n".join(line["lyrics"] for line in lines),
             "tempo_bpm": bpm, "eighth_note_s": 30 / bpm, "time_signature": "4/4",
-            "tonality": copy.deepcopy(parsed["tonality"]), "pickup_eighths": 0,
+            "tonality": copy.deepcopy(parsed["tonality"]), "pickup_eighths": pickup,
             "syllables": notes, "chords": chords,
-            "accompaniment": {"lead_in_eighths": 8, "tail_s": 1.2, "click_every_eighths": 2},
+            "accompaniment": {"lead_in_eighths": 8 - pickup if pickup else 8,
+                              "tail_s": 1.2, "click_every_eighths": 2},
         }
         variations.append({"id": template["id"], "name": template["name"], "description": template["description"],
                            "template": copy.deepcopy(template), "lines": lines, "melody": melody})

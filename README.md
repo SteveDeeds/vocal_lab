@@ -34,7 +34,9 @@ Start the app with `.\start.ps1` (or `powershell -ExecutionPolicy Bypass -File .
 if scripts are blocked). Keep that PowerShell window open; press **Ctrl+C** there to stop
 the server. The script uses the existing virtual environment, works from any current
 directory when invoked by its path, and does not reinstall dependencies.
-Use `.\start.ps1 -Port 8767` to choose another port; an occupied port is rejected.
+Use `.\start.ps1 -Port 8767` to choose another port. If the selected port is occupied,
+the script forcibly stops its listening process before starting the server, even if it
+is a different application. It reports an error if stopping fails or the port stays busy.
 Base setup is safe to re-run: it reuses `.venv`, skips existing voice files, and checks that
 Piper can load. Base setup downloads only the Ryan medium English voice (about 63 MB, plus its small JSON
 configuration) is downloaded to `models/piper/`; no other voice models or GPU runtime
@@ -108,9 +110,11 @@ saves a copy; updating a saved melody never changes existing song snapshots. **M
 creates an independent template. Unsaved template changes are marked and leaving/reloading
 the browser warns before discarding them.
 
-On **Phrasing ideas**, **Save melody...** copies the working line's edited melody (not its
+On **Phrasing ideas**, **Save melody as template...** beside **Generate line** copies the working line's edited melody (not its
 harmonies) into the template editor, preserving pitches, durations, rests, rules, and priorities.
-Name/review it, then **Save melody**. The existing **Save JSON** remains a separate backup
+Name/review it, then **Save melody**. To apply it to the next phrase, go **Back to phrasing**,
+choose the next **Working line**, select the saved **Melody template**, and **Generate line**.
+Only that line is replaced; the source phrase is kept. The existing **Save JSON** remains a separate backup
 of all edited lines for that song session.
 
 ### Line editor and playback
@@ -120,15 +124,23 @@ of all edited lines for that song session.
   marks chord tones only during that chord. Both layers remain visible together.
   Chord labels and bar numbers follow the idea's actual timing, including pickups.
 - There is no separate Custom mode: each line has one set of editable notes and lyrics.
-  The roll shows the current line and the next line's first bar (including any pickup)
-  in gray, read-only, using that next line's latest edits.
+  The roll always shows the previous bar and the bar after the current phrase.
+  Neighboring notes and harmonies are gray and read-only, using those lines' latest edits
+  even when their templates have different lengths. The first line has an empty previous
+  bar, and the final line has an empty following bar. Drag the current phrase's colored notes
+  into the previous bar to create a pickup (up to four beats early), including on the first line.
+  Only neighboring gray notes are read-only. Pickups stay before their bar boundary.
 - Drag a note vertically for pitch or horizontally for timing; drag its right edge
   to change duration. Edits snap to sixteenth notes (a quarter beat), stay within
-  the selected vocal range and line boundaries, and cannot overlap or reorder syllables.
+  the selected vocal range and phrase bounds (including its pickup bar), and cannot overlap or reorder syllables within the phrase.
   Select a note to edit its syllable, pitch, start, and length in the fields below.
   Keyboard: arrow keys move the focused note; Shift + Left/Right changes its length.
   Edited pitches may leave the scale; the blue/green guides show the harmonic context.
-  Start times in the inspector are relative to the beginning of the displayed line.
+  Start times in the inspector are relative to bar 1: negative beats are pickups, down to -4.
+  **Save melody as template...** preserves these negative starts, durations, and rests.
+  The template editor also has an editable **Pickup** bar; its bar count excludes that bar.
+  Applying the saved melody keeps its pickup before the destination phrase's bar 1.
+  Whole-song renders insert a bar, with a warning, if a pickup would overlap the preceding vocals.
 - **Add harmony above** / **Add harmony below** adds a part to the working line at
   the nearest strictly higher/lower chord tone at each melody note's onset (including
   seventh/extended chord tones). Melody and all harmony parts appear together on the
@@ -143,13 +155,14 @@ of all edited lines for that song session.
   All parts play together in the instrumental preview and both Piper and DiffSinger
   vocal renders, and are included in JSON backups, MIDI tracks, and MusicXML parts.
   Vocal synthesis still depends on the selected voice's usable pitch range.
-- **Play displayed notes** plays exactly the displayed line and gray next-bar preview,
-  with flute-like melody and sustained organ chords, locally using Web Audio without
-  count-in. Notes and chords at the preview's end are clipped to the displayed interval.
+- **Play displayed notes** plays exactly the displayed line and gray surrounding bars,
+  with flute-like melody and sustained organ chords, locally using Web Audio.
+  Empty context bars play as silence unless the clave click is enabled.
+  Notes and chords at the preview's boundaries are clipped to the displayed interval.
   Stop, switch lines, edit a note, generate a line, or leave the page to stop playback.
 - Enable **Clave click** beside the preview controls for a wooden 4/4 metronome:
   a higher tick on beat 1 and lower tocks on beats 2-4, synced to the bar grid
-  (including pickups and the gray next-bar preview). It is off by default and affects
+  (including pickups and the gray surrounding bars). It is off by default and affects
   only the instrumental preview, not vocal renders or downloads. Changing the option
   stops playback; press **Play displayed notes** to hear the new setting.
 - Choose **Render vocals** to sing only the working line with Piper, using its current

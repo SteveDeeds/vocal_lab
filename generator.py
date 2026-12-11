@@ -10,11 +10,14 @@ from melody_templates import RANGES, generate_variations, note_name
 from parser import syllabify
 
 
-def build_custom_variation(source: dict, edits: list, vocal_octave: str) -> tuple[dict, list[str]]:
+def build_custom_variation(source: dict, edits: list, vocal_octave: str,
+                           line_index: int | None = None) -> tuple[dict, list[str]]:
     """Apply validated edits without regenerating the source's timing or harmony."""
     if not isinstance(edits, list) or len(edits) != len(source["syllables"]):
         raise ValueError("Custom must retain the source idea's syllable count.")
     low, high = RANGES[vocal_octave]
+    if line_index is not None and (type(line_index) is not int or not 0 <= line_index < len(source["lines"])):
+        raise ValueError("line_index must identify a line in this session.")
     end = max([c["start_eighth"] + c["eighths"] for c in source["chords"]] +
               [line["end_eighth"] for line in source["lines"]])
     notes, previous_end = [], 0.0
@@ -29,7 +32,17 @@ def build_custom_variation(source: dict, edits: list, vocal_octave: str) -> tupl
                 any(type(v) not in (int, float) or not math.isfinite(v) or v * 2 % 1
                     for v in (start, length))):
             raise ValueError(f"Note {i + 1}: use an English syllable, the vocal range, and the sixteenth-note grid.")
-        if start < previous_end or length < 0.5 or start + length > end:
+        if line_index is not None and original["line_index"] == line_index:
+            line = source["lines"][line_index]
+            minimum = line["start_eighth"] - 8
+            if i and source["syllables"][i - 1]["line_index"] == line_index:
+                minimum = previous_end
+            maximum = line["end_eighth"]
+        elif line_index is not None and i and source["syllables"][i - 1]["line_index"] == line_index:
+            minimum, maximum = original["start_eighth"], end
+        else:
+            minimum, maximum = previous_end, end
+        if start < minimum or length < 0.5 or start + length > maximum:
             raise ValueError(f"Note {i + 1}: notes must stay in order, not overlap, and fit within the song.")
         previous_end = start + length
         chord = next((c["name"] for c in source["chords"]
@@ -114,12 +127,12 @@ def build_song_render(manifest: dict, drafts: list, line_index: int | None = Non
         merged = [next(selected) if s["line_index"] == index else s for s in source["syllables"]]
         variation, messages = build_custom_variation(
             {**source, "tonality": source.get("tonality", manifest["tonality"])},
-            merged, manifest["input"]["vocal_octave"])
+            merged, manifest["input"]["vocal_octave"], line_index=index)
         warnings.extend(messages)
         line = variation["lines"][index]
         part = [s for s in variation["melody"]["syllables"] if s["line_index"] == index]
-        start = min(source["lines"][index]["start_eighth"], original[0]["start_eighth"])
-        if any(s["start_eighth"] < start or s["start_eighth"] + s["eighths"] > line["end_eighth"]
+        start = min(line["start_eighth"], part[0]["start_eighth"])
+        if any(s["start_eighth"] < line["start_eighth"] - 8 or s["start_eighth"] + s["eighths"] > line["end_eighth"]
                for s in part):
             raise ValueError(f"Line {index + 1}: notes must stay inside the line editor's bounds.")
         bar_start = line["start_eighth"] - start if cursor is None else cursor
@@ -137,6 +150,9 @@ def build_song_render(manifest: dict, drafts: list, line_index: int | None = Non
                 line["end_eighth"], chord["start_eighth"] + chord["eighths"])
             if b > a:
                 chords.append({**chord, "start_eighth": a + shift, "eighths": b - a})
+        if cursor is None and chords and chords[0]["start_eighth"] > 0:
+            chords[0]["eighths"] += chords[0]["start_eighth"]
+            chords[0]["start_eighth"] = 0
         shifted = [{**s, "start_eighth": s["start_eighth"] + shift} for s in part]
         harmonies.extend(build_harmonies(shifted, draft.get("harmonies", [])))
         notes.extend(shifted)

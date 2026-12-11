@@ -134,6 +134,7 @@ function setInputs(data) {
 }
 
 function gridPosition(start, pickup) {
+  if (start < 0) return `Pickup ${-start / 2} beats before bar 1`;
   if (start < pickup) return `Pickup +${start}`;
   const relative = start - pickup;
   return `Bar ${Math.floor(relative / 8) + 1}, beat ${1 + (relative % 8) / 2}`;
@@ -197,7 +198,7 @@ function updateParts() {
       el("span", {}, el("i", { class: "swatch", style: `background:${partColor(part)}` }), partName(part))));
   document.getElementById("remove-harmony").disabled = selectedPart < 0;
   document.getElementById("roll-help").textContent = selectedPart < 0
-    ? "Click any colored note to edit its part. Drag melody notes to move them; drag the right edge to resize. Sixteenth-note snap within the line and vocal range. Arrow keys move; Shift + Left/Right resizes. Harmony timing follows the melody. Gray notes are read-only."
+    ? "Drag melody notes into the previous bar for a pickup, even on line 1 (up to four beats early). Drag the right edge to resize. Sixteenth-note snap; notes in this phrase cannot overlap. Arrow keys move; Shift + Left/Right resizes. Harmony timing follows the melody. Gray neighboring notes are read-only."
     : "Click any colored note to edit its part. Harmony pitches are independent: drag vertically, use Up/Down, or the Pitch field (MIDI 0-127). Lyrics, start times, and lengths are locked to the melody. Gray notes are read-only.";
   const [low, high] = editPitchRange();
   document.getElementById("note-pitch").replaceChildren(
@@ -214,8 +215,7 @@ const timelineEnd = (idea) => Math.max(
 function lineWindow(draft, index) {
   const source = currentSession.variations.find((v) => v.id === (draft.source_id || draft.id));
   const line = source.lines[index];
-  const notes = source.syllables.filter((s) => s.line_index === index);
-  return { start: Math.min(line.start_eighth, notes[0].start_eighth), end: line.end_eighth };
+  return { start: line.start_eighth, end: line.end_eighth };
 }
 
 function lineLyrics(draft, index) {
@@ -232,11 +232,22 @@ function displayedIdea() {
     .map((item) => ({ ...item, start_eighth: Math.max(start, item.start_eighth) - start + offset,
       eighths: Math.min(end, item.start_eighth + item.eighths) - Math.max(start, item.start_eighth) }));
   const length = window.end - window.start;
+  const pickup = 0;
+  const barOrigin = 8;
+  const activeStart = 8;
   const allNotes = (draft, line) => [-1, ...(draft.harmonies || []).map((_, i) => i)]
     .flatMap((part) => partNotes(draft, line, part));
-  const syllables = clip(allNotes(custom, index), window.start, window.end);
-  const chords = clip(custom.chords, window.start, window.end);
-  let end = length;
+  const syllables = clip(allNotes(custom, index), window.start - 8, window.end);
+  const chords = clip(custom.chords, window.start, window.end, activeStart);
+  if (lineDrafts[index - 1]) {
+    const previous = lineDrafts[index - 1];
+    const previousEnd = lineWindow(previous, index - 1).end;
+    syllables.push(...clip(allNotes(previous, index - 1), previousEnd - barOrigin, previousEnd)
+      .map((note) => ({ ...note, context_bar: "previous" })));
+    chords.push(...clip(previous.chords, previousEnd - barOrigin, previousEnd - pickup));
+  }
+  const activeEnd = activeStart + length;
+  const end = activeEnd + 8;
   if (lineDrafts[index + 1]) {
     const next = lineDrafts[index + 1];
     const nextWindow = lineWindow(next, index + 1);
@@ -244,20 +255,20 @@ function displayedIdea() {
     const nextEnd = Math.min(nextWindow.end, nextStart + 8);
     // The next line's pickup belongs just before the bar boundary.
     syllables.push(...clip(allNotes(next, index + 1),
-      nextWindow.start, nextEnd, length - (nextStart - nextWindow.start)).map((note) => ({ ...note, next_bar: true })));
-    chords.push(...clip(next.chords, nextStart, nextEnd, length));
-    end += nextEnd - nextStart;
+      nextStart - 8, nextEnd, activeEnd - 8)
+      .map((note) => ({ ...note, context_bar: "next" })));
+    chords.push(...clip(next.chords, nextStart, nextEnd, activeEnd));
   }
   const unisons = new Map();
   for (const note of syllables) {
-    const key = `${Boolean(note.next_bar)}:${note.editor_index}:${note.midi}`;
+    const key = `${note.context_bar || "active"}:${note.editor_index}:${note.midi}`;
     if (!unisons.has(key)) unisons.set(key, []);
     unisons.get(key).push(note);
   }
   for (const group of unisons.values()) group.forEach((note, i) =>
     Object.assign(note, { stack_index: i, stack_count: group.length }));
   return { ...custom, syllables, preview_syllables: syllables, chords, lines: [{ end_eighth: end }],
-    pickup_eighths: custom.lines[index].start_eighth - window.start, active_end: length };
+    pickup_eighths: pickup, bar_origin: barOrigin, active_start: activeStart, active_end: activeEnd };
 }
 
 function editorMessage(message, error = false) {
@@ -376,7 +387,7 @@ function validateLines(data) {
     const draft = validateCustom(data, index);
     const window = lineWindow(draft, index);
     if (draft.syllables.some((s) => s.line_index === index &&
-        (s.start_eighth < window.start || s.start_eighth + s.eighths > window.end))) {
+        (s.start_eighth < window.start - 8 || s.start_eighth + s.eighths > window.end))) {
       throw new Error(`Line ${index + 1}: notes must stay within this line.`);
     }
     return draft;
@@ -385,7 +396,8 @@ function validateLines(data) {
 
 function currentLineSignature() {
   const index = Number(lineSelect.value);
-  const offset = lineWindow(custom, index).start;
+  const offset = Math.min(lineWindow(custom, index).start,
+    custom.syllables.find((s) => s.line_index === index).start_eighth);
   return scoreSignature(custom.syllables.filter((s) => s.line_index === index)
     .map((s) => ({ ...s, start_eighth: s.start_eighth - offset })), custom.harmonies);
 }
@@ -446,8 +458,7 @@ function validateCustom(data, lineIndex = Number(lineSelect.value)) {
     throw new Error("The draft must retain the source idea's syllable count.");
   }
   const [low, high] = pitchRange();
-  const end = timelineEnd(source);
-  let previousEnd = 0;
+  const previousEnds = new Map();
   const draft = customFrom(source);
   if (data.vocal_render_id !== undefined) {
     if (typeof data.vocal_render_id !== "string" || !/^session_[0-9a-f]{32}$/.test(data.vocal_render_id)) {
@@ -460,11 +471,12 @@ function validateCustom(data, lineIndex = Number(lineSelect.value)) {
         !Number.isInteger(note.midi) || note.midi < low || note.midi > high ||
         !Number.isFinite(note.start_eighth) || !Number.isFinite(note.eighths) ||
         note.start_eighth !== snap(note.start_eighth) || note.eighths !== snap(note.eighths) ||
-        note.start_eighth < previousEnd || note.eighths < 0.5 ||
-        note.start_eighth + note.eighths > end) {
+        note.start_eighth < (previousEnds.get(source.syllables[i].line_index) ??
+          source.lines[source.syllables[i].line_index].start_eighth - 8) || note.eighths < 0.5 ||
+        note.start_eighth + note.eighths > source.lines[source.syllables[i].line_index].end_eighth) {
       throw new Error(`Invalid note ${i + 1}: use the vocal range, sixteenth-note grid, and non-overlapping notes within the song.`);
     }
-    previousEnd = note.start_eighth + note.eighths;
+    previousEnds.set(source.syllables[i].line_index, note.start_eighth + note.eighths);
     return updateNoteMetadata({ ...source.syllables[i], text: note.text.trim(), midi: note.midi,
       start_eighth: note.start_eighth, eighths: note.eighths }, draft);
   });
@@ -585,7 +597,7 @@ function renderMedia() {
   media.replaceChildren();
   if (isCustom()) {
     if (!customRender) {
-      media.append(el("p", { class: "hint" }, "Render vocals to hear this line sung with your current notes and syllables. The instrumental Play button also includes the next-bar preview."));
+      media.append(el("p", { class: "hint" }, "Render vocals to hear this line sung with your current notes and syllables. The instrumental Play button also includes the surrounding bars."));
       return;
     }
     idea = customRender.variations[0];
@@ -599,7 +611,7 @@ function renderMedia() {
       vocalMessage(idea.status === "ok" ? "Saved line vocals match the current notes. Press play below." :
         `Line vocal snapshot ${idea.status}: ${idea.error || "see engine notes"}.`, idea.status !== "ok");
     }
-    media.append(el("p", { class: "hint" }, `This line only · engine: ${customRender.input.engine}. Render again after edits. Vocal recordings include count-in, not the gray next-bar preview.`));
+    media.append(el("p", { class: "hint" }, `This line only · engine: ${customRender.input.engine}. Render again after edits. Vocal recordings include count-in, not the gray surrounding bars.`));
     if (customRender.warnings?.length) media.append(el("ul", { class: "warnings" },
       ...customRender.warnings.map((w) => el("li", {}, w))));
   }
@@ -630,10 +642,10 @@ function renderRoll() {
   const width = end * UNIT;
   const stage = el("div", { class: "roll-stage", "data-high": high, style: `width:${KEYS + width}px;height:${RULER + (high - low + 1) * ROW}px` });
   const ruler = el("div", { class: "roll-ruler" }, el("div", { class: "ruler-corner" }, "PITCH"));
-  const pickup = idea.pickup_eighths || 0;
-  if (pickup) ruler.append(el("span", { class: "bar-label", style: `left:${KEYS}px;width:${pickup * UNIT}px` }, "PU"));
-  for (let t = pickup, bar = 1; t < end; t += 8, bar++) {
-    ruler.append(el("span", { class: "bar-label", style: `left:${KEYS + t * UNIT}px;width:${Math.min(8, end - t) * UNIT}px` }, `Bar ${bar}`));
+  const origin = idea.bar_origin;
+  for (let t = 0; t < end; t += 8) {
+    const label = t < origin ? "Previous bar" : t >= idea.active_end ? "Next bar" : `Bar ${(t - origin) / 8 + 1}`;
+    ruler.append(el("span", { class: "bar-label", style: `left:${KEYS + t * UNIT}px;width:${Math.min(8, end - t) * UNIT}px` }, label));
   }
   for (const chord of idea.chords) {
     ruler.append(el("span", { class: "chord-label", style: `left:${KEYS + chord.start_eighth * UNIT}px;width:${chord.eighths * UNIT}px` }, chord.name));
@@ -654,19 +666,21 @@ function renderRoll() {
     row.append(el("div", { class: `pitch-key${inScale ? " scale-key" : ""}` }, pitchName(midi)));
     stage.append(row);
   }
-  const grid = el("div", { class: "beat-grid", style: `width:${width}px;background-position-x:${pickup * UNIT}px;
+  const grid = el("div", { class: "beat-grid", style: `width:${width}px;background-position-x:${origin * UNIT}px;
     background-image:repeating-linear-gradient(to right, #d0d5e51c 0 1px, transparent 1px ${UNIT}px),
       repeating-linear-gradient(to right, #d0d5e538 0 1px, transparent 1px ${UNIT * 2}px)` });
-  for (let t = pickup; t < end; t += 8) grid.append(el("div", { class: "bar-line", style: `left:${t * UNIT}px` }));
+  for (let t = 0; t < end; t += 8) grid.append(el("div", { class: "bar-line", style: `left:${t * UNIT}px` }));
   stage.append(grid);
-  if (end > idea.active_end) stage.append(el("div", { class: "next-bar-shade",
+  stage.append(el("div", { class: "context-bar-shade previous-bar-shade",
+    style: `left:${KEYS}px;width:${idea.active_start * UNIT}px` }));
+  if (end > idea.active_end) stage.append(el("div", { class: "context-bar-shade",
     style: `left:${KEYS + idea.active_end * UNIT}px;width:${(end - idea.active_end) * UNIT}px` }));
   idea.syllables.forEach((s) => {
-    const note = el(s.next_bar ? "div" : "button", { ...(s.next_bar ? {} : { type: "button", "data-index": s.editor_index, "data-part": s.part_index }),
+    const note = el(s.context_bar ? "div" : "button", { ...(s.context_bar ? {} : { type: "button", "data-index": s.editor_index, "data-part": s.part_index }),
       style: `--part-color:${partColor(s.part_index)}`,
-      class: `roll-note${s.part_index >= 0 ? " harmony" : ""}${s.next_bar ? " next-bar" : " editable"}` },
+      class: `roll-note${s.part_index >= 0 ? " harmony" : ""}${s.context_bar ? " context-bar" : " editable"}` },
       el("span", { class: "syllable" }, s.text));
-    if (!s.next_bar && s.part_index < 0) note.append(el("span", { class: "resize-handle", "aria-hidden": "true", title: "Drag to change length" }));
+    if (!s.context_bar && s.part_index < 0) note.append(el("span", { class: "resize-handle", "aria-hidden": "true", title: "Drag to change length" }));
     stage.append(note);
     positionNote(note, s, true);
   });
@@ -687,7 +701,8 @@ new ResizeObserver(() => {
 
 function positionNote(node, note, local = false) {
   const high = Number(node.parentElement.dataset.high);
-  const start = local ? note.start_eighth : note.start_eighth - lineWindow(custom, Number(lineSelect.value)).start;
+  const idea = displayedIdea();
+  const start = local ? note.start_eighth : note.start_eighth - lineWindow(custom, Number(lineSelect.value)).start + idea.active_start;
   const laneHeight = ROW / (note.stack_count || 1);
   const height = Math.min(20, laneHeight - 4);
   node.style.left = `${KEYS + start * UNIT + 1}px`;
@@ -696,7 +711,9 @@ function positionNote(node, note, local = false) {
   node.style.lineHeight = `${height - 2}px`;
   node.style.fontSize = `${Math.min(11, height - 2)}px`;
   node.style.width = `${note.eighths * UNIT - 2}px`;
-  const label = `${note.next_bar ? "Next bar: " : ""}${note.part_name}, ${note.text}, ${pitchName(note.midi)}, ${gridPosition(start, displayedIdea().pickup_eighths)}, length ${note.eighths / 2} beats`;
+  const position = note.context_bar ? `${note.context_bar === "previous" ? "Previous" : "Next"} bar` :
+    gridPosition(start - idea.active_start, idea.pickup_eighths);
+  const label = `${note.part_name}, ${note.text}, ${pitchName(note.midi)}, ${position}, length ${note.eighths / 2} beats`;
   node.title = label;
   node.setAttribute("aria-label", label);
 }
@@ -735,13 +752,15 @@ function updateNoteMetadata(note, idea) {
 function noteBounds(index) {
   const notes = custom.syllables;
   const window = lineWindow(currentSession.variations.find((v) => v.id === custom.source_id), Number(lineSelect.value));
-  return [Math.max(window.start, index ? notes[index - 1].start_eighth + notes[index - 1].eighths : 0),
-    Math.min(window.end, notes[index + 1]?.start_eighth ?? window.end)];
+  return [Math.max(window.start - 8, index && notes[index - 1].line_index === notes[index].line_index
+    ? notes[index - 1].start_eighth + notes[index - 1].eighths : window.start - 8),
+    Math.min(window.end, notes[index + 1]?.line_index === notes[index].line_index
+      ? notes[index + 1].start_eighth : window.end)];
 }
 
 function refreshNote(index) {
   updateNoteMetadata(custom.syllables[index], custom);
-  for (const note of displayedIdea().syllables.filter((s) => !s.next_bar && s.editor_index === index)) {
+  for (const note of displayedIdea().syllables.filter((s) => !s.context_bar && s.editor_index === index)) {
     const node = roll.querySelector(`.roll-note[data-index="${index}"][data-part="${note.part_index}"]`);
     node.querySelector(".syllable").textContent = note.text;
     positionNote(node, note, true);
@@ -1116,7 +1135,7 @@ document.getElementById("preview").addEventListener("click", async () => {
     const playhead = roll.querySelector(".playhead");
     const end = timelineEnd(idea);
     if (document.getElementById("preview-click").checked) {
-      const pickup = idea.pickup_eighths || 0;
+      const pickup = idea.bar_origin;
       for (let position = pickup % 2; position < end; position += 2) {
         previewClick(start + position * seconds, Math.min(0.06, (end - position) * seconds),
           (position - pickup) % 8 === 0);
@@ -1137,7 +1156,7 @@ document.getElementById("preview").addEventListener("click", async () => {
       }
       previewFrame = requestAnimationFrame(tick);
     };
-    editorMessage("Playing the displayed line and next-bar preview, without count-in.");
+    editorMessage("Playing the displayed line and surrounding bars.");
     tick();
   } catch (error) {
     stopPreview();

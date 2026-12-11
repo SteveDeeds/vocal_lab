@@ -78,13 +78,13 @@ function validateTemplateDraft(row) {
     throw new Error("Use 1-16 whole bars.");
   }
   if (!row.notes.length || row.notes.length > 256) throw new Error("A melody needs 1-256 notes.");
-  let end = 0;
+  let end = -8;
   for (const [index, note] of row.notes.entries()) {
     if (!Number.isInteger(note.midi) || note.midi < 0 || note.midi > 127 ||
         !Number.isFinite(note.start_eighth) || !Number.isFinite(note.eighths) ||
         note.start_eighth !== snap(note.start_eighth) || note.eighths !== snap(note.eighths) ||
         note.eighths < 0.5 || note.start_eighth < end || note.start_eighth + note.eighths > row.length_eighths) {
-      throw new Error(`Note ${index + 1} must fit inside the melody without overlaps, on the sixteenth-note grid.`);
+      throw new Error(`Note ${index + 1} must fit inside the melody or its one-bar pickup without overlaps, on the sixteenth-note grid.`);
     }
     end = note.start_eighth + note.eighths;
   }
@@ -103,13 +103,14 @@ function renderTemplateRoll() {
   const high = Math.max(79, ...notes.map((note) => note.midi));
   const low = Math.min(48, ...notes.map((note) => note.midi));
   const length = Math.max(8, templateDraft.length_eighths || 8);
-  templateUnit = Math.min(48, Math.max(18, (templateRoll.clientWidth - 84) / length));
-  const width = length * templateUnit;
+  templateUnit = Math.min(48, Math.max(18, (templateRoll.clientWidth - 84) / (length + 8)));
+  const width = (length + 8) * templateUnit;
   const stage = el("div", { class: "roll-stage", "data-high": high,
     style: `width:${68 + width}px;height:${32 + (high - low + 1) * 24}px` });
   const ruler = el("div", { class: "roll-ruler" }, el("div", { class: "ruler-corner" }, "PITCH"));
-  for (let t = 0; t < length; t += 8) ruler.append(el("span", { class: "bar-label",
-    style: `left:${68 + t * templateUnit}px;width:${8 * templateUnit}px` }, `Bar ${t / 8 + 1}`));
+  for (let t = -8; t < length; t += 8) ruler.append(el("span", { class: "bar-label",
+    style: `left:${68 + (t + 8) * templateUnit}px;width:${8 * templateUnit}px` },
+    t < 0 ? "Pickup" : `Bar ${t / 8 + 1}`));
   stage.append(ruler);
   const scale = templateDraft.mode === "minor" ? [0, 2, 3, 5, 7, 8, 10] : [0, 2, 4, 5, 7, 9, 11];
   for (let midi = high; midi >= low; midi--) {
@@ -122,14 +123,14 @@ function renderTemplateRoll() {
   const grid = el("div", { class: "beat-grid", style: `width:${width}px;
     background-size:${templateUnit}px 100%;
     background-image:linear-gradient(to right,#d0d5e538 1px,transparent 1px)` });
-  for (let t = 0; t < length; t += 8) grid.append(el("div", { class: "bar-line", style: `left:${t * templateUnit}px` }));
+  for (let t = 0; t < length + 8; t += 8) grid.append(el("div", { class: "bar-line", style: `left:${t * templateUnit}px` }));
   stage.append(grid);
   for (const [index, note] of notes.entries()) {
     stage.append(el("button", { type: "button", "data-index": index,
       class: `roll-note editable template-note priority-${note.priority}${index === templateSelectedNote ? " selected" : ""}${templateDrag?.moving && index === templateDrag.index ? " template-drop-target" : ""}`,
       "aria-pressed": String(index === templateSelectedNote),
       "aria-label": `Note ${index + 1}, ${pitchName(note.midi)}, beat ${note.start_eighth / 2}, length ${note.eighths / 2}, ${note.rule}, priority ${note.priority}`,
-      style: `left:${68 + note.start_eighth * templateUnit + 1}px;top:${34 + (high - note.midi) * 24}px;width:${note.eighths * templateUnit - 2}px` },
+      style: `left:${68 + (note.start_eighth + 8) * templateUnit + 1}px;top:${34 + (high - note.midi) * 24}px;width:${note.eighths * templateUnit - 2}px` },
     el("span", { class: "syllable" }, `${note.priority} ${note.rule}`),
     el("span", { class: "resize-handle", "aria-hidden": "true", title: "Drag to change length" })));
   }
@@ -239,7 +240,7 @@ document.getElementById("template-settings").addEventListener("submit", async (e
     await loadMelodyTemplates();
     if (templateDraft === draft && JSON.stringify(draft) === signature) {
       openTemplate(saved);
-      templateMessage(`Saved "${saved.name}". Choose it in Phrasing Ideas, then Generate line.`);
+      templateMessage(`Saved "${saved.name}". Back to phrasing, choose the next Working line (or any line), select this Melody template, then Generate line.`);
     } else if (templateDraft === draft) {
       templateDraft.id = saved.id;
       templateDraft.builtin = false;
@@ -305,7 +306,7 @@ templateRoll.addEventListener("pointerdown", (event) => {
     const bounds = templateRoll.querySelector(".roll-stage")?.getBoundingClientRect();
     if (!bounds || event.clientX < bounds.left + 68 || event.clientY < templateRoll.getBoundingClientRect().top + 32) return;
     const high = Number(templateRoll.firstElementChild.dataset.high);
-    const start = Math.floor((event.clientX - bounds.left - 68) / templateUnit * 2) / 2;
+    const start = Math.floor((event.clientX - bounds.left - 68) / templateUnit * 2) / 2 - 8;
     const midi = high - Math.floor((event.clientY - bounds.top - 32) / 24);
     try {
       putTemplateNote({ midi, start_eighth: start, eighths: 2, rule: "scale", priority: 2 }, -1);
@@ -341,7 +342,7 @@ templateRoll.addEventListener("pointermove", (event) => {
     ({ notes, index } = swapTemplateNotes(templateDrag.notes, originalIndex, center));
     note = notes[index];
     if (index === originalIndex) {
-      const min = index ? notes[index - 1].start_eighth + notes[index - 1].eighths : 0;
+      const min = index ? notes[index - 1].start_eighth + notes[index - 1].eighths : -8;
       const max = notes[index + 1]?.start_eighth ?? templateDraft.length_eighths;
       note.start_eighth = clamp(original.start_eighth + delta, min, max - original.eighths);
     }
@@ -437,13 +438,14 @@ document.getElementById("template-preview").addEventListener("click", async () =
     document.getElementById("template-preview").disabled = true;
     document.getElementById("template-stop").disabled = false;
     const start = audioContext.currentTime + 0.08, seconds = 30 / bpm;
+    const offset = Math.min(0, templateDraft.notes[0].start_eighth);
     const flute = audioContext.createPeriodicWave(new Float32Array(5), new Float32Array([0, 1, .15, .08, .035]));
     for (const note of templateDraft.notes) previewVoice(note.midi,
-      start + note.start_eighth * seconds, note.eighths * seconds, flute, .19, .025);
+      start + (note.start_eighth - offset) * seconds, note.eighths * seconds, flute, .19, .025);
     const playhead = templateRoll.querySelector(".playhead");
     const tick = () => {
-      const position = Math.max(0, (audioContext.currentTime - start) / seconds);
-      if (position >= templateDraft.length_eighths) {
+      const position = Math.max(0, (audioContext.currentTime - start) / seconds) + offset + 8;
+      if (position >= templateDraft.length_eighths + 8) {
         stopPreview();
         templateMessage("Target melody preview finished.");
         return;

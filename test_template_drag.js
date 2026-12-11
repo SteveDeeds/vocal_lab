@@ -9,6 +9,7 @@ const context = vm.createContext({
   document: { getElementById: () => element },
   window: { addEventListener() {} },
   structuredClone,
+  snap: (value) => Math.round(value * 2) / 2,
 });
 vm.runInContext(readFileSync(join(__dirname, "templates.js"), "utf8"), context);
 const swap = (notes, index, center) =>
@@ -50,4 +51,14 @@ test("touching notes with different durations swap without overlap", () => {
   assert.deepEqual(swap(notes, 0, 2.5).notes, notes);
   assert.deepEqual(swap(notes, 0, 4).notes.map((note) => [note.midi, note.start_eighth, note.eighths]),
     [[64, 0, 4], [60, 4, 2]]);
+});
+
+test("template validation accepts one-bar pickups and rejects notes before it", () => {
+  context.draft = { name: "Pickup", length_eighths: 8, notes: [
+    { midi: 60, start_eighth: -8, eighths: 2 },
+    { midi: 64, start_eighth: 0, eighths: 2 },
+  ] };
+  assert.doesNotThrow(() => vm.runInContext("validateTemplateDraft(draft)", context));
+  context.draft.notes[0].start_eighth = -8.5;
+  assert.throws(() => vm.runInContext("validateTemplateDraft(draft)", context), /one-bar pickup/);
 });

@@ -202,6 +202,26 @@ class TemplateTests(unittest.TestCase):
         self.assertEqual([n["eighths"] for n in notes], [2, 2, 2, 2])
         self.assertEqual(len({n["midi"] for n in notes[:3]}), 1)
 
+    def test_saved_pickup_preserves_downbeats_and_fits_multiple_phrases(self):
+        template = self.template([self.note(-2, 1), self.note(0, 2), self.note(6, 2)])
+        template.pop("id")
+        with tempfile.TemporaryDirectory() as tmp, patch("melody_templates.SAVED_PATH", Path(tmp) / "library.json"):
+            saved = save_template(template)
+            restored = load_templates()[-1]
+            self.assertEqual(restored, saved)
+            variation = self.fit(restored, "sun moon stars\nsun moon stars")
+        melody = variation["melody"]
+        self.assertEqual(melody["pickup_eighths"], 2)
+        self.assertEqual([line["start_eighth"] for line in variation["lines"]], [2, 18])
+        for line in variation["lines"]:
+            notes = [n for n in melody["syllables"] if n["line_index"] == line["index"]]
+            self.assertEqual([n["start_eighth"] - line["start_eighth"] for n in notes], [-2, 0, 6])
+        self.assertTrue(all(a["start_eighth"] + a["eighths"] <= b["start_eighth"]
+                            for a, b in zip(melody["syllables"], melody["syllables"][1:])))
+        for start in (-8.5, -0.1):
+            with self.assertRaises(ValueError):
+                self.fit(self.template([self.note(start)]), "sun")
+
     def test_exact_rhythm_contour_transposition_and_register(self):
         template = self.template([self.note(0, 1, 60), self.note(2, 2, 62), self.note(6, 2, 64)])
         for chords, register, expected in (("C", "tenor", [60, 62, 64]), ("D", "tenor", [62, 64, 66]),
@@ -668,6 +688,15 @@ class ApiTests(unittest.TestCase):
                             self.assertEqual(harmony["pitches"], draft["harmonies"][0]["pitches"])
                             self.assertEqual([s["start_eighth"] for s in harmony["syllables"]],
                                              [s["start_eighth"] for s in melody["syllables"]])
+                            first = next(i for i, s in enumerate(source["syllables"])
+                                         if s["line_index"] == index)
+                            draft["syllables"][first]["start_eighth"] = source["lines"][index]["start_eighth"] - 1
+                            response = self.client.post(route, json=draft)
+                            self.assertEqual(response.status_code, 200, response.json)
+                            pickup_melody = render.call_args.args[1][0]["melody"]
+                            self.assertEqual(pickup_melody["pickup_eighths"], 1)
+                            self.assertEqual(pickup_melody["syllables"][0]["start_eighth"], 0)
+                            self.assertEqual(pickup_melody["chords"][0]["start_eighth"], 0)
                 self.assertEqual(self.client.post(route, json={**draft, "harmonies": [
                     {"name": "Harmony above", "pitches": [128]}]}).status_code, 400)
                 for index in (-1, 4, True, "1"):
@@ -885,6 +914,22 @@ class DiffSingerTests(unittest.TestCase):
             build_song_render(self.manifest, drafts, True)
         drafts[0]["syllables"].pop()
         with self.assertRaisesRegex(ValueError, "syllable count"):
+            build_song_render(self.manifest, drafts)
+
+    def test_new_pickups_render_on_first_and_later_lines_and_reject_out_of_bounds(self):
+        drafts = self.drafts([0] * 4)
+        drafts[0]["syllables"][0]["start_eighth"] = -2
+        drafts[1]["syllables"][0]["start_eighth"] -= 2
+        result, warnings = build_song_render(self.manifest, drafts)
+        self.assertEqual(result["melody"]["pickup_eighths"], 2)
+        self.assertEqual(result["melody"]["syllables"][0]["start_eighth"], 0)
+        self.assertEqual(result["melody"]["chords"][0]["start_eighth"], 0)
+        self.assertTrue(any("Added a bar before line 2" in w for w in warnings))
+        line, _ = build_song_render(self.manifest, drafts, 1)
+        self.assertEqual(line["melody"]["pickup_eighths"], 2)
+        self.assertEqual(line["melody"]["syllables"][0]["start_eighth"], 0)
+        drafts[0]["syllables"][0]["start_eighth"] = -8.5
+        with self.assertRaises(ValueError):
             build_song_render(self.manifest, drafts)
 
     def test_parameters_reject_invalid_values_and_unsupported_controls(self):
